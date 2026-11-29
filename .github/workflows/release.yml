@@ -24,20 +24,39 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Find the successful build for this commit
+      # A tag is usually pushed seconds after the commit, while the build it needs is still
+      # running. Failing immediately on that race burned two tags (v0.14.1 never published), so
+      # wait for the build instead: up to 45 minutes, then give up loudly.
+      - name: Wait for the successful build of this commit
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           SHA=$(git rev-parse HEAD)
-          RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
-            --commit "$SHA" --limit 10 --json databaseId,conclusion \
-            --jq '[.[] | select(.conclusion == "success")][0].databaseId')
-          if [ -z "$RUN" ] || [ "$RUN" = "null" ]; then
-            echo "No successful build for $SHA — push to main first." >&2
-            exit 1
-          fi
-          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          deadline=$(( $(date +%s) + 45 * 60 ))
+          while :; do
+            read -r RUN STATE < <(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
+              --commit "$SHA" --limit 10 --json databaseId,status,conclusion \
+              --jq '[.[] | select(.conclusion != "failure" and .conclusion != "cancelled")]
+                    | sort_by(.databaseId) | last
+                    | "\(.databaseId) \(.conclusion // .status)"')
+            case "$STATE" in
+              success)
+                echo "build $RUN succeeded"
+                echo "run=$RUN" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              in_progress|queued|waiting|"")
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "Timed out waiting for a build of $SHA." >&2
+                  exit 1
+                fi
+                echo "waiting for build of $SHA (state: ${STATE:-none yet})"
+                sleep 30 ;;
+              *)
+                echo "Latest build of $SHA ended as $STATE; refusing to publish." >&2
+                exit 1 ;;
+            esac
+          done
 
       - name: Download artifacts
         env:
