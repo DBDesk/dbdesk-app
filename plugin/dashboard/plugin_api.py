@@ -782,7 +782,7 @@ def _pg_run_csv(conn: dict[str, Any], sql: str) -> str:
         "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # codeql[py/command-line-injection]  argv values are checked by _cli_arg()
             cmd, input=sql + ";\n", text=True, capture_output=True,
             env=_pg_env(conn, True), timeout=QUERY_TIMEOUT + 15,
         )
@@ -1714,7 +1714,7 @@ def _pg_run(conn: dict[str, Any], script: str, *, readonly: bool = True, timeout
         "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # codeql[py/command-line-injection]  argv values are checked by _cli_arg()
             cmd, input=script, text=True, capture_output=True,
             env=_pg_env(conn, readonly), timeout=timeout + 5,
         )
@@ -1738,7 +1738,7 @@ def _pg_raw(conn: dict[str, Any], script: str) -> str:
         "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # codeql[py/command-line-injection]  argv values are checked by _cli_arg()
             cmd, input=script, text=True, capture_output=True,
             env=_pg_env(conn, True), timeout=QUERY_TIMEOUT + 5,
         )
