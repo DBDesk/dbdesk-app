@@ -6,6 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Narrow the token: these workflows only read the repository (the artifact upload uses the
+# runtime token). Without a block the token carries the repository default, which CodeQL reports
+# as actions/missing-workflow-permissions.
+permissions:
+  contents: read
+
 jobs:
   backend:
     runs-on: ubuntu-latest

@@ -7,6 +7,12 @@ on:
   push:
     branches: [spike/mobile]
 
+# Narrow the token: these workflows only read the repository (the artifact upload uses the
+# runtime token). Without a block the token carries the repository default, which CodeQL reports
+# as actions/missing-workflow-permissions.
+permissions:
+  contents: read
+
 jobs:
   android:
     runs-on: ubuntu-26.04

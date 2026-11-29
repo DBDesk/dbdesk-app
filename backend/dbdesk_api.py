@@ -297,6 +297,23 @@ def _get(conn_id: str) -> dict[str, Any]:
     raise HTTPException(404, f"connection {conn_id!r} not found")
 
 
+def _cli_arg(label: str, value: Any) -> str:
+    """A connection field that is about to become a command-line argument.
+
+    `psql`, `mysql` and `ssh` all parse their argv with getopt, and a value that begins with `-`
+    is read as the *next* option rather than as a value — `ssh '-oProxyCommand=...'` runs a command
+    instead of connecting. Connection fields never legitimately start with a dash, and a connection
+    bundle from someone else is the way such a value would arrive here, so refuse it at the boundary
+    rather than trusting every call site to remember.
+    """
+    text = str(value if value is not None else "")
+    if text.startswith("-"):
+        raise HTTPException(400, f"{label} cannot start with '-'")
+    if "\x00" in text or "\n" in text:
+        raise HTTPException(400, f"{label} contains a control character")
+    return text
+
+
 def _tunnel(conn: dict[str, Any]) -> int:
     """Local port forwarding the connection's host:port through its SSH host.
 
@@ -326,13 +343,14 @@ def _tunnel(conn: dict[str, Any]) -> int:
         "-o", "ExitOnForwardFailure=yes",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", "ConnectTimeout=8",
-        "-p", str(conn.get("ssh_port") or 22),
+        "-p", str(int(conn.get("ssh_port") or 22)),
     ]
     if conn.get("ssh_key"):
-        command += ["-i", str(conn["ssh_key"])]
+        command += ["-i", _cli_arg("SSH key path", conn["ssh_key"])]
     command += [
-        "-L", f"127.0.0.1:{port}:{target_host}:{target_port}",
-        f"{conn.get('ssh_user') or 'root'}@{ssh_host}",
+        "-L", f"127.0.0.1:{port}:{_cli_arg('Host', target_host)}:{target_port}",
+        f"{_cli_arg('SSH user', conn.get('ssh_user') or 'root')}"
+        f"@{_cli_arg('SSH host', ssh_host)}",
     ]
     proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 12
@@ -763,10 +781,10 @@ def _pg_run_csv(conn: dict[str, Any], sql: str) -> str:
         return _csv_from(columns, rows)
     cmd = [
         PSQL, "-X", "-q", "--csv",
-        "-h", str(conn.get("host") or "127.0.0.1"),
-        "-p", str(conn.get("port") or default_port(kind)),
-        "-U", str(conn.get("user") or "postgres"),
-        "-d", str(conn.get("dbname") or "postgres"),
+        "-h", _cli_arg("Host", conn.get("host") or "127.0.0.1"),
+        "-p", str(int(conn.get("port") or default_port(kind))),
+        "-U", _cli_arg("User", conn.get("user") or "postgres"),
+        "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
     try:
         proc = subprocess.run(
@@ -1695,10 +1713,10 @@ def _pg_run(conn: dict[str, Any], script: str, *, readonly: bool = True, timeout
     kind = _kind(conn)
     cmd = [
         PSQL, "-X", "-q", "--csv", "-P", f"null={NULL_SENTINEL}", "-v", "ON_ERROR_STOP=1",
-        "-h", str(conn.get("host") or "127.0.0.1"),
-        "-p", str(conn.get("port") or default_port(kind)),
-        "-U", str(conn.get("user") or "postgres"),
-        "-d", str(conn.get("dbname") or "postgres"),
+        "-h", _cli_arg("Host", conn.get("host") or "127.0.0.1"),
+        "-p", str(int(conn.get("port") or default_port(kind))),
+        "-U", _cli_arg("User", conn.get("user") or "postgres"),
+        "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
     try:
         proc = subprocess.run(
@@ -1719,10 +1737,10 @@ def _pg_raw(conn: dict[str, Any], script: str) -> str:
     kind = _kind(conn)
     cmd = [
         PSQL, "-X", "-q", "-P", "pager=off",
-        "-h", str(conn.get("host") or "127.0.0.1"),
-        "-p", str(conn.get("port") or default_port(kind)),
-        "-U", str(conn.get("user") or "postgres"),
-        "-d", str(conn.get("dbname") or "postgres"),
+        "-h", _cli_arg("Host", conn.get("host") or "127.0.0.1"),
+        "-p", str(int(conn.get("port") or default_port(kind))),
+        "-U", _cli_arg("User", conn.get("user") or "postgres"),
+        "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
     try:
         proc = subprocess.run(
@@ -2078,10 +2096,10 @@ def _my_exec(conn: dict[str, Any], sql: str, *, init: str | None = None, timeout
     kind = _kind(conn)
     cmd = [
         MYSQL, "--batch", "--connect-timeout=8",
-        "-h", str(conn.get("host") or "127.0.0.1"),
-        "-P", str(conn.get("port") or default_port(kind)),
-        "-u", str(conn.get("user") or "root"),
-        "-D", str(conn.get("dbname") or ""),
+        "-h", _cli_arg("Host", conn.get("host") or "127.0.0.1"),
+        "-P", str(int(conn.get("port") or default_port(kind))),
+        "-u", _cli_arg("User", conn.get("user") or "root"),
+        "-D", _cli_arg("Database", conn.get("dbname") or ""),
     ]
     if init:
         cmd += ["--init-command", init]
@@ -6860,6 +6878,12 @@ async def save_connection(body: dict[str, Any]) -> dict[str, Any]:
     http_method = str(pick("http_method", "POST")).strip().upper()
     http_sql_field = str(pick("http_sql_field", "sql")).strip() or "sql"
     http_headers = str(pick("http_headers", ""))
+    for field, label in (("host", "Host"), ("user", "User"), ("ssh_host", "SSH host"),
+                         ("ssh_user", "SSH user"), ("ssh_key", "SSH key path")):
+        # A connection bundle restored from someone else is the way a hostile value would arrive,
+        # and these fields end up as argv for ssh/psql/mysql.
+        if str(pick(field, "")).startswith("-"):
+            raise HTTPException(400, f"{label} cannot start with '-'")
     options = str(pick("options", "")).strip()
     if options:
         # Validate here rather than at connect time: a typo in an engine's options should not
