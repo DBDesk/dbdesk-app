@@ -21,7 +21,7 @@ duckdb>=1.4
 # thin-mode TLS, cryptography has no win_arm64 wheel, and building it there needs a Rust and
 # OpenSSL toolchain — so the installer would fail rather than fall back. The module reports
 # "oracledb is not installed" there instead.
-oracledb>=4.0; platform_machine != "ARM64"
+oracledb>=26.2.0; platform_machine != "ARM64"
 # Vertica speaks its own protocol and its driver is pure Python.
 vertica-python>=1.4
 # Cassandra: CQL. Same shape as psycopg above — cassandra-driver publishes no win_arm64
