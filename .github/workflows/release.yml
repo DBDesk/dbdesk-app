@@ -148,7 +148,7 @@ jobs:
             out/SHA256SUMS.txt
 
       - name: Attest build provenance for every asset
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: out/SHA256SUMS.txt
 
