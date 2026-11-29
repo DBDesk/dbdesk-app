@@ -5,6 +5,7 @@
   <url><loc>https://dbdesk.app/docs/</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>https://dbdesk.app/docs/getting-started.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/features.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dbdesk.app/docs/cli.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/mcp.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/security.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/development.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>

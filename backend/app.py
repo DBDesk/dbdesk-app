@@ -124,6 +124,11 @@ async def spa(path: str):
 
 
 def main() -> None:
+    # The packaged sidecar doubles as the CLI: `dbdesk-server cli query Demo "select 1"`.
+    if len(sys.argv) > 1 and sys.argv[1] in ("cli", "--cli"):
+        import cli
+
+        raise SystemExit(cli.main(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] in ("mcp", "--mcp", "mcp-stdio"):
         import mcp_stdio
 

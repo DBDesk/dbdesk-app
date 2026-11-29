@@ -18,7 +18,7 @@ SITE = ROOT / "website"
 DOCS = ROOT / "docs"
 
 PAGES = [
-    "getting-started", "features", "mcp", "security", "development", "signing",
+    "getting-started", "features", "cli", "mcp", "security", "development", "signing",
     "troubleshooting",
 ]
 

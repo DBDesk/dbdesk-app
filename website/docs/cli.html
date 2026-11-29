@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command line — DB Desk docs</title>
+<meta name="description" content="Query the same connections from a shell, cron or a script.">
+<link rel="canonical" href="https://dbdesk.app/docs/cli.html">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://dbdesk.app/docs/cli.html">
+<meta property="og:site_name" content="DB Desk">
+<meta property="og:title" content="Command line — DB Desk docs">
+<meta property="og:description" content="Query the same connections from a shell, cron or a script.">
+<meta property="og:image" content="https://dbdesk.app/assets/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/favicon.svg">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="stylesheet" href="/assets/styles.css">
+<script src="/assets/site.js" defer></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"DB Desk","item":"https://dbdesk.app/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://dbdesk.app/docs/"},{"@type":"ListItem","position":3,"name":"Command line","item":"https://dbdesk.app/docs/cli.html"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Command line","description":"Query the same connections from a shell, cron or a script.","url":"https://dbdesk.app/docs/cli.html","isPartOf":{"@type":"WebSite","name":"DB Desk","url":"https://dbdesk.app/"},"publisher":{"@type":"Organization","name":"DB Desk"}}</script>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <defs>
+    <symbol id="i-mark" viewBox="0 0 24 24">
+      <rect x="1" y="1" width="22" height="22" rx="6" fill="currentColor" opacity=".12"/>
+      <ellipse cx="12" cy="7.4" rx="5.1" ry="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M6.9 7.4v9.2c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2V7.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M6.9 12c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    </symbol>
+    <symbol id="i-github" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2.2a9.8 9.8 0 0 0-3.1 19.1c.5.1.7-.2.7-.5v-1.9c-2.7.6-3.3-1.2-3.3-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.3-1.1.6-1.4-2.2-.3-4.5-1.1-4.5-4.9 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.3 9.3 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.8-2.3 4.6-4.5 4.9.4.3.7 1 .7 2v2.9c0 .3.2.6.7.5A9.8 9.8 0 0 0 12 2.2Z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/">
+      <svg style="color:var(--primary)"><use href="#i-mark"/></svg>
+      DB Desk
+    </a>
+    <nav class="nav-links">
+      <a href="/#features">Features</a>
+      <a href="/#databases">Databases</a>
+      <a href="/#ai">AI</a>
+      <a href="/#mcp">MCP</a>
+      <a href="/security/">Security</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/#download">Download</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="btn btn-ghost" href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">
+        <svg><use href="#i-github"/></svg> GitHub
+      </a>
+      <a class="btn btn-primary" href="https://github.com/wzul/dbdesk-app/releases/latest">Download</a>
+    </div>
+    <details class="nav-mobile">
+      <summary aria-label="Menu" role="button"><svg class="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></summary>
+      <div class="nav-mobile-panel">
+        <a class="nav-mobile-cta" href="/#download">Download</a>
+        <a href="/#features">Features</a>
+        <a href="/#databases">Databases</a>
+        <a href="/#ai">AI</a>
+        <a href="/#mcp">MCP</a>
+        <a href="/security/">Security</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
+      </div>
+    </details>
+  </div>
+</header>
+
+<main class="docs">
+  <div class="wrap docs-grid">
+    <nav class="docs-nav" aria-label="Documentation">
+      <a class="docs-nav-item" href="/docs/">Overview</a>
+      <a class="docs-nav-item" href="/docs/getting-started.html">Getting started</a><a class="docs-nav-item" href="/docs/features.html">Features</a><a class="docs-nav-item is-active" href="/docs/cli.html">Command line</a><a class="docs-nav-item" href="/docs/mcp.html">MCP server</a><a class="docs-nav-item" href="/docs/security.html">Security</a><a class="docs-nav-item" href="/docs/development.html">Development</a><a class="docs-nav-item" href="/docs/signing.html">Signing</a><a class="docs-nav-item" href="/docs/troubleshooting.html">Troubleshooting</a>
+    </nav>
+    <article class="docs-body prose">
+      <h1>Command line</h1>
+<p>DB Desk is a window, but everything under the window is a library: the engine modules, the
+encrypted vault, the read-only guard, the production approval flow. The <code>dbdesk</code> command calls the
+<strong>same functions the window calls</strong>, so a rule that holds in the app holds here — there is one
+implementation of "run this SQL safely", not two that drift apart.</p>
+<p>Use it for the things a window is bad at: a cron job that exports a table, a one-off check on a
+server with no display, a script that asks three databases the same question.</p>
+<h2 id="install">Install</h2>
+<p>A packaged install ships the CLI inside the sidecar binary:</p>
+<pre><code class="language-bash">dbdesk-server cli connections            # or the `dbdesk` symlink the installer adds
+</code></pre>
+<p>From a source checkout:</p>
+<pre><code class="language-bash">bin/dbdesk connections
+</code></pre>
+<p>Both read the <strong>same</strong> <code>connections.json</code> and the same encrypted secrets as the app, so a connection
+you added in the window is already there — and no password is ever passed as an argument, because
+that would put it in your shell history.</p>
+<h2 id="commands">Commands</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dbdesk connections</code></td>
+<td>List saved connections: name, engine, target, and whether writes are allowed</td>
+</tr>
+<tr>
+<td><code>dbdesk test [NAME …]</code></td>
+<td>Open each connection and print the server version</td>
+</tr>
+<tr>
+<td><code>dbdesk tables NAME</code></td>
+<td>Schemas, tables and views</td>
+</tr>
+<tr>
+<td><code>dbdesk columns NAME TABLE</code></td>
+<td>Column names, types, nullability, defaults</td>
+</tr>
+<tr>
+<td><code>dbdesk rows NAME TABLE</code></td>
+<td>One page of rows (<code>--limit</code>, <code>--offset</code>)</td>
+</tr>
+<tr>
+<td><code>dbdesk query NAME "SQL"</code></td>
+<td>Run SQL; <code>--</code> or a missing argument reads SQL from stdin</td>
+</tr>
+<tr>
+<td><code>dbdesk export NAME --table T --out f.csv</code></td>
+<td>Write CSV (or JSON by extension), or <code>--sql</code> instead of <code>--table</code></td>
+</tr>
+<tr>
+<td><code>dbdesk serve [--port N]</code></td>
+<td>The local server and web UI</td>
+</tr>
+<tr>
+<td><code>dbdesk mcp</code></td>
+<td>MCP over stdin/stdout</td>
+</tr>
+<tr>
+<td><code>dbdesk version</code></td>
+<td>Version and data directory</td>
+</tr>
+</tbody>
+</table></div>
+<p>A connection can be named by its id, its exact name, or an unambiguous prefix: <code>dbdesk tables
+wor</code> finds <code>work-prod</code> if it is the only one that starts that way, and refuses to guess otherwise.</p>
+<p><code>--schema</code> is optional when the connection has exactly one schema (SQLite always has <code>main</code>); with
+several schemas it asks rather than picking one for you.</p>
+<h2 id="output">Output</h2>
+<p><code>--format table</code> (the default) is the aligned human view; <code>--format json</code> prints columns, rows and
+metadata; <code>--format csv</code> and <code>--format tsv</code> are for other programs. <code>--json</code> is a synonym for
+<code>--format json</code>, and both work before or after the subcommand.</p>
+<pre><code class="language-bash">dbdesk query prod &quot;select count(*) from orders&quot; --json | jq '.rows[0][0]'
+dbdesk rows prod orders --limit 5000 --format csv &gt; orders.csv
+dbdesk export prod --sql &quot;select * from orders where created_at &gt; now() - interval '1 day'&quot; \
+  --out yesterday.json
+</code></pre>
+<p>Exit codes are for scripts: <code>0</code> success, <code>1</code> the database or the guard said no, <code>2</code> a usage mistake
+(unknown connection, missing argument). Errors go to stderr as <code>dbdesk: &lt;sentence&gt;</code>; set
+<code>DBDESK_DEBUG=1</code> to see the traceback instead.</p>
+<h2 id="what-it-will-refuse">What it will refuse</h2>
+<p>The CLI is not a way around the app's rules — that is the point of reusing the route functions:</p>
+<ul>
+<li>a connection marked <strong>read-only</strong> refuses a write, exactly as in the window:
+  <code>dbdesk: read-only connection: only SELECT/SHOW/EXPLAIN statements are allowed</code>, exit <code>1</code>;</li>
+<li>a <strong>production</strong> connection still needs its single-use approval, which cannot be granted from a
+  shell — approve it in the app, then re-run;</li>
+<li>the <strong>write audit log</strong> records the statement the same way, with <code>via: cli</code> in the context, so a
+  cron job does not become an invisible path to the database.</li>
+</ul>
+<p>If a script needs to write to a read-only connection, the fix is a second connection with writes
+enabled, not a flag on this command.</p>
+<h2 id="examples">Examples</h2>
+<pre><code class="language-bash"># is anything down this morning?
+for name in $(dbdesk connections --format csv | tail -n +2 | cut -d, -f1); do
+  dbdesk test &quot;$name&quot; || echo &quot;!! $name&quot;
+done
+
+# nightly export of the three tables the report needs
+dbdesk export prod --table orders  --out /backup/orders.csv
+dbdesk export prod --table clients --out /backup/clients.csv
+
+# what does this query plan look like on the replica?
+dbdesk query replica &quot;explain analyze select * from orders where status = 'paid'&quot;
+</code></pre>
+<h2 id="limits-worth-knowing">Limits worth knowing</h2>
+<ul>
+<li>One page of rows per call, capped at <code>MAX_ROWS</code> (2000), because the same cap protects the app from
+  a query that returns a million rows. Use <code>--sql</code> with a narrower <code>where</code> clause rather than a
+  bigger limit.</li>
+<li><code>--limit</code> applies to rows printed, not to work the server does: <code>select * from big</code> still scans.</li>
+<li>The CLI does not open SSH tunnels itself for <code>mcp</code> or <code>http</code> connections beyond what the app
+  already does; a tunnel-backed database connection works because the same code path builds it.</li>
+<li>It never prompts. Anything interactive — approving a production write, unlocking a vault with a
+  passphrase — belongs in the app.</li>
+</ul>
+      <p class="docs-edit"><a href="https://github.com/wzul/dbdesk-app/blob/main/docs/cli.md" target="_blank" rel="noopener">Edit this page on GitHub</a></p>
+    </article>
+    <aside class="docs-toc"><p class="docs-toc-title">On this page</p><a class="docs-toc-l2" href="#install">Install</a><a class="docs-toc-l2" href="#commands">Commands</a><a class="docs-toc-l2" href="#output">Output</a><a class="docs-toc-l2" href="#what-it-will-refuse">What it will refuse</a><a class="docs-toc-l2" href="#examples">Examples</a><a class="docs-toc-l2" href="#limits-worth-knowing">Limits worth knowing</a></aside>
+  </div>
+</main>
+<footer>
+  <div class="wrap foot">
+    <div class="foot-brand">
+      <svg style="color:var(--primary)"><use href="#i-mark"/></svg>
+      <span>DB Desk · dbdesk.app — a native database browser for macOS, Windows and Linux</span>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="https://github.com/wzul/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="/security/">Security</a>
+      <a href="https://github.com/wzul/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
+    </div>
+    <div>© <span id="year">2026</span> DB Desk</div>
+  </div>
+</footer>
+
+</body>
+</html>

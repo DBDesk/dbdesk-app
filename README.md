@@ -1,9 +1,10 @@
 # DB Desk — standalone
 
-A TablePlus-style database browser for **PostgreSQL, MySQL/MariaDB, Microsoft SQL Server,
-ClickHouse,
-SQLite, MongoDB and Redis/Valkey** — a native desktop app for macOS, Windows and
-Linux, no Hermes required. Home page: **dbdesk.app**.
+A TablePlus-style database browser for **PostgreSQL (and everything on that wire), MySQL/MariaDB/
+SingleStore, SQL Server, ClickHouse, SQLite, DuckDB, Oracle, Vertica, Cassandra, Elasticsearch,
+InfluxDB 3, libSQL, Cloudflare D1, Athena, DynamoDB, BigQuery, Snowflake, MongoDB and Redis/Valkey**
+— a native desktop app for macOS, Windows and Linux, with a CLI, no Hermes required. Home page:
+**dbdesk.app**.
 
 [![DB Desk](docs/img/standalone.png)](docs/img/standalone.png)
 
@@ -28,6 +29,22 @@ sidecar serves the UI and talks to your databases; nothing leaves the machine.
    Windows SmartScreen may ask you to confirm once.
 3. Updates are signed and install themselves in the background; the new version
    starts the next time DB Desk opens (Settings → Automatic updates opts out).
+
+## Command line
+
+The same connections, guards and engines without a window — for cron jobs, servers with no display,
+and scripts that ask three databases the same question:
+
+```bash
+dbdesk connections                              # list saved connections
+dbdesk test prod                                # open it, print the server version
+dbdesk query prod "select count(*) from orders" --json | jq '.rows[0][0]'
+dbdesk rows prod orders --limit 5000 --format csv > orders.csv
+```
+
+`dbdesk-server cli …` in a packaged install, `bin/dbdesk …` from a checkout. A read-only connection
+refuses a write here exactly as it does in the window, and a production write still needs its
+approval in the app. Full reference: [docs/cli.md](docs/cli.md).
 
 ## Quick start
 

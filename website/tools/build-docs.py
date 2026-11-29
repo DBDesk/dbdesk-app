@@ -42,12 +42,13 @@ SITE = ROOT / "website"
 SITE_URL = "https://dbdesk.app"
 REPO_BLOB = "https://github.com/wzul/dbdesk-app/blob/main"
 
-# Curated order and titles: the filename already holds the slug, but "MCP server" reads
-# better than "mcp" and the sidebar order should be the reading order, not the alphabet.
+# Curated order and titles: the filename already holds the slug, but "MCP server" reads better
+# than "mcp", and the sidebar order should be the reading order, not the alphabet.
 PAGES = [
     ("getting-started", "getting-started.md", "Install DB Desk and connect a database.",
      "Getting started"),
     ("features", "features.md", "Everything in the app, screen by screen.", "Features"),
+    ("cli", "cli.md", "Query the same connections from a shell, cron or a script.", "Command line"),
     ("mcp", "mcp.md", "Expose your databases to local agents over MCP.", "MCP server"),
     ("security", "security.md", "What DB Desk reaches, what leaves your machine, threat model.",
      "Security"),
@@ -104,7 +105,7 @@ NAV = """<header class="nav">
         <a href="/#ai">AI</a>
         <a href="/#mcp">MCP</a>
         <a href="/security/">Security</a>
-        <a href="/docs/%(docs_current)s>Docs</a>
+        <a href="/docs/"%(docs_current)s>Docs</a>
         <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
       </div>
     </details>

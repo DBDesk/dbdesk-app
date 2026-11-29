@@ -1,0 +1,27 @@
+#!/bin/sh
+# Run the DB Desk CLI from a source checkout.
+#
+#   bin/dbdesk connections
+#   bin/dbdesk query Demo "select count(*) from orders"
+#
+# In a packaged install use `dbdesk-server cli …` instead, or the `dbdesk` symlink that the
+# installer creates next to the app.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PYTHON=""
+for candidate in "$HERE/.venv/bin/python" "$HERE/venv/bin/python"; do
+  [ -x "$candidate" ] && PYTHON="$candidate" && break
+done
+if [ -z "$PYTHON" ]; then
+  PYTHON=$(command -v python3 || true)
+fi
+if [ -z "$PYTHON" ]; then
+  echo "dbdesk: no python3 found; set up .venv with backend/requirements-dev.txt" >&2
+  exit 1
+fi
+# A PYTHONPATH inherited from another interpreter would put foreign packages ahead of this
+# project's venv (that is exactly how `pydantic_core` from a different Python breaks the import),
+# and the CLI needs nothing outside backend/requirements.txt.
+unset PYTHONPATH
+cd "$HERE/backend"
+exec "$PYTHON" cli.py "$@"
