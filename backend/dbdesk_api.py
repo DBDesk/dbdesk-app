@@ -2681,7 +2681,10 @@ BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
 )
-CH_HEADER_LINE = re.compile(r"^([A-Za-z0-9-]+):\s*(.*)$")
+# No regex: `^([A-Za-z0-9-]+):\s*(.*)$` backtracks quadratically on a long run of spaces after the
+# colon, and this line comes straight from a saved connection's headers. A `partition` is linear and
+# says the same thing.
+CH_HEADER_NAME = re.compile(r"^[A-Za-z0-9-]+$")
 
 
 def _parse_ch_headers(raw: Any, *, strict: bool = False) -> dict[str, str]:
@@ -2690,12 +2693,13 @@ def _parse_ch_headers(raw: Any, *, strict: bool = False) -> dict[str, str]:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        match = CH_HEADER_LINE.match(line)
-        if not match:
+        name, separator, value = line.partition(":")
+        name = name.strip()
+        if not separator or not CH_HEADER_NAME.match(name) or len(name) > 64:
             if strict:
                 raise HTTPException(400, "ClickHouse headers must be 'Name: value' per line")
             continue
-        name, value = match.group(1), match.group(2).strip()
+        value = value.strip()
         if name.lower() in CH_HEADER_DENY:
             if strict:
                 raise HTTPException(400, f"header {name} is managed by DB Desk")
