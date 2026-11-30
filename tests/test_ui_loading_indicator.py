@@ -62,6 +62,21 @@ class LoadingIndicatorTest(unittest.TestCase):
         self.assertIn("entry.controller.abort()", PLUGIN, "waiting must end even if the server cannot stop")
         self.assertIn("cancel_token", PLUGIN, "the server needs the name of the request to stop it")
 
+    def test_the_filter_menu_says_which_way_it_compares_case(self):
+        # A bare "contains" leaves the answer to the column's collation: case-insensitive on MySQL,
+        # case-sensitive on Postgres. The menu therefore names both directions.
+        for label in (
+            "contains (ignores case)",
+            "contains (match case)",
+            "starts with (ignores case)",
+            "starts with (match case)",
+            "ends with (ignores case)",
+            "ends with (match case)",
+        ):
+            self.assertIn(label, PLUGIN)
+        self.assertIn("function exportFilter(", PLUGIN, "the _cs suffix must be translated for the API")
+        self.assertIn("_cs$/.test(op)", PLUGIN)
+
     def test_the_newest_request_wins(self):
         """A stale response must not overwrite newer rows, nor lower the flag of a running load."""
         for name in ("dataSeq", "querySeq"):

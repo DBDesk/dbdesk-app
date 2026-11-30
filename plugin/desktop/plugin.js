@@ -709,6 +709,21 @@ function isEqualityType(type) {
   )
 }
 
+/** The menu offers "contains (match case)" as one item; the API takes `op` plus `insensitive`. */
+function exportFilter(item) {
+  const op = String(item.op || 'eq')
+  const matchCase = /_cs$/.test(op)
+  const base = matchCase ? op.slice(0, -3) : op
+  const textOp = ['contains', 'startswith', 'endswith'].includes(base)
+  return {
+    ...item,
+    op: base,
+    insensitive: textOp ? !matchCase : item.insensitive !== false
+  }
+}
+
+const TEXT_OPS = ['contains', 'contains_cs', 'startswith', 'startswith_cs', 'endswith', 'endswith_cs']
+
 function shortenType(type) {
   if (!type) return ''
   return type
@@ -6711,7 +6726,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
             offset: nextOffset == null ? offset : nextOffset,
             order_by: ord.by,
             order_dir: ord.dir,
-            filters: filters.filter((item) => item.enabled !== false)
+            filters: filters.filter((item) => item.enabled !== false).map(exportFilter)
           }
         })
         if (seq === dataSeq.current) setData(result)
@@ -7890,7 +7905,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       const column = value.replace(/^col:/, '')
       const meta = columnsMeta.find((item) => item.name === column)
       const previous = columnsMeta.find((item) => item.name === filter.column)
-      const textOps = ['contains', 'startswith', 'endswith']
+      const textOps = TEXT_OPS
       let op = filter.op || 'contains'
       if (isEqualityType(meta && meta.type) && textOps.includes(op)) {
         op = 'eq'
@@ -8253,7 +8268,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
           table: source.table,
           format,
           limit: 50000,
-          filters: current ? filters.filter(filterValid) : [],
+          filters: current ? filters.filter(filterValid).map(exportFilter) : [],
           order_by: current ? order.by : '',
           order_dir: current ? order.dir : 'asc'
         }
@@ -9292,7 +9307,15 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                                   op: event.target.value
                                                 }),
                                               children: [
-                                                ['contains', 'contains'],
+                                                // Text matching says which way it compares case, because
+                                                // "contains" alone leaves the user guessing — and on MySQL
+                                                // the guess is wrong when the column collates CI.
+                                                ['contains', 'contains (ignores case)'],
+                                                ['contains_cs', 'contains (match case)'],
+                                                ['startswith', 'starts with (ignores case)'],
+                                                ['startswith_cs', 'starts with (match case)'],
+                                                ['endswith', 'ends with (ignores case)'],
+                                                ['endswith_cs', 'ends with (match case)'],
                                                 ['eq', '='],
                                                 ['neq', '≠'],
                                                 ['gt', '>'],
@@ -9330,29 +9353,6 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                               }
                                             }
                                           }),
-                                          ['contains', 'startswith'].includes(filter.op)
-                                            ? jsxs(
-                                                'label',
-                                                {
-                                                  key: 'ci',
-                                                  className:
-                                                    'flex shrink-0 items-center gap-1 text-[10px] text-(--ui-text-tertiary)',
-                                                  children: [
-                                                    jsx('input', {
-                                                      type: 'checkbox',
-                                                      checked:
-                                                        filter.insensitive !== false,
-                                                      onChange: (event) =>
-                                                        updateFilter(index, {
-                                                          insensitive:
-                                                            event.target.checked
-                                                        })
-                                                    }),
-                                                    jsx('span', { children: 'ci' })
-                                                  ]
-                                                }
-                                              )
-                                            : null
                                         ],
                                     jsx(Button, {
                                       key: 'apply',

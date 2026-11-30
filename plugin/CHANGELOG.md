@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.17
+
+- The filter menu now says which way each text comparison goes: **contains / starts with / ends with**,
+  each in "(ignores case)" and "(match case)" form. A bare "contains" left the answer to the column's
+  collation — case-insensitive on MySQL, case-sensitive on Postgres — so the same filter returned
+  different rows on different servers.
+- `ends with` was advertised to the SQL builder but never implemented; it silently behaved like `=`.
+  It now works on every dialect (substr for SQLite, LIKE for Postgres/MySQL/SQL Server, endsWith for
+  ClickHouse).
+
 ## 0.8.16
 
 - **Stop** in the wait pill: after a second or so, a query or a table load can be stopped instead of

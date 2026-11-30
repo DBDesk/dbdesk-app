@@ -690,6 +690,11 @@ def _where_clause(
             continue
         column = str(item.get("column") or "").strip()
         op = str(item.get("op") or "eq").strip().lower()
+        insensitive = item.get("insensitive", True)
+        if op.endswith("_cs"):
+            # one menu item, no second control to forget: "contains (match case)" arrives as contains_cs
+            op = op[:-3]
+            insensitive = False
         value = item.get("value")
         if not column:
             continue
@@ -702,21 +707,28 @@ def _where_clause(
             clauses.append(f"{target} IS NULL")
         elif op == "notnull":
             clauses.append(f"{target} IS NOT NULL")
-        elif op in ("contains", "startswith"):
-            insensitive = item.get("insensitive", True)
+        elif op in ("contains", "startswith", "endswith"):
             pattern = _like_escape(value)
             if op == "contains":
                 pattern = "%" + pattern + "%"
-            else:
+            elif op == "startswith":
                 pattern = pattern + "%"
+            else:
+                pattern = "%" + pattern
             if kind == "sqlite":
                 cast = f"CAST({target} AS TEXT)"
                 if op == "contains":
                     left = f"lower({cast})" if insensitive else cast
                     right = f"lower({literal(value)})" if insensitive else literal(value)
                     clauses.append(f"instr({left}, {right}) > 0")
+                elif op == "startswith":
+                    slice_ = f"substr({cast}, 1, length({literal(value)}))"
+                    left = f"lower({slice_})" if insensitive else slice_
+                    right = f"lower({literal(value)})" if insensitive else literal(value)
+                    clauses.append(f"{left} = {right}")
                 else:
-                    left = f"lower(substr({cast}, 1, length({literal(value)})))" if insensitive else f"substr({cast}, 1, length({literal(value)}))"
+                    slice_ = f"substr({cast}, -length({literal(value)}))"
+                    left = f"lower({slice_})" if insensitive else slice_
                     right = f"lower({literal(value)})" if insensitive else literal(value)
                     clauses.append(f"{left} = {right}")
             elif kind == "postgres":
@@ -742,12 +754,16 @@ def _where_clause(
                         else "positionCaseSensitiveUTF8"
                     )
                     clauses.append(f"{function}(toString({target}), {literal(value)}) > 0")
-                elif insensitive:
-                    clauses.append(
-                        f"positionCaseInsensitiveUTF8(toString({target}), {literal(value)}) = 1"
-                    )
+                elif op == "startswith":
+                    if insensitive:
+                        clauses.append(
+                            f"positionCaseInsensitiveUTF8(toString({target}), {literal(value)}) = 1"
+                        )
+                    else:
+                        clauses.append(f"startsWith(toString({target}), {literal(value)})")
                 else:
-                    clauses.append(f"startsWith(toString({target}), {literal(value)})")
+                    function = "endsWith"
+                    clauses.append(f"{function}(toString({target}), {literal(value)})")
         else:
             compare = {"eq": "=", "neq": "<>", "gt": ">", "lt": "<", "gte": ">=", "lte": "<="}.get(op, "=")
             if value is None:
