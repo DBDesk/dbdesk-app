@@ -59,7 +59,103 @@ function newTabKey() {
 }
 
 let rest = null
-const call = (path, opts) => rest(path, opts)
+
+// Was the app waiting on something? Answered by a counter around every request to the sidecar, not by
+// per-component flags: a load that a table click starts never set them, and a slow response superseded
+// by a newer one could clear a flag while work was still running. One counter cannot lie about that.
+//
+// Kept on globalThis because the bundler can place this module in two chunks (the app shell imports it,
+// the plugin export imports it); two counters mean the badge watches a different number from the one
+// the requests increment.
+const busy =
+  globalThis.__dbdeskBusyStore ||
+  (globalThis.__dbdeskBusyStore = { count: 0, label: '', showTimer: 0 })
+
+function busyHint(label) {
+  busy.label = label
+}
+
+const BUSY_STYLE = [
+  'position:fixed', 'top:46px', 'right:14px', 'z-index:2147483000',
+  'display:inline-flex', 'align-items:center', 'gap:6px', 'padding:3px 9px 3px 7px',
+  'border:1px solid var(--ui-stroke-secondary, #d4d4d8)', 'border-radius:999px',
+  'background:var(--ui-bg-secondary, #ffffff)', 'color:var(--ui-text-secondary, #52525b)',
+  'font:500 11px/1.4 ui-sans-serif, system-ui, sans-serif',
+  'box-shadow:0 1px 3px rgba(0, 0, 0, 0.14)', 'pointer-events:none'
+].join(';')
+
+function busyStyles() {
+  if (document.getElementById('dbdesk-busy-style')) return
+  const style = document.createElement('style')
+  style.id = 'dbdesk-busy-style'
+  style.textContent =
+    '@keyframes dbdesk-busy-spin{to{transform:rotate(360deg)}}' +
+    '#dbdesk-busy .dbd-busy-spinner{width:10px;height:10px;flex:none;border:1.6px solid currentColor;' +
+    'border-top-color:transparent;border-radius:50%;animation:dbdesk-busy-spin .7s linear infinite}' +
+    '@media (prefers-reduced-motion: reduce){#dbdesk-busy .dbd-busy-spinner{animation-duration:2.4s}}'
+  document.head.appendChild(style)
+}
+
+// Drawn straight into the page, not through React state: this is chrome, it must not depend on a
+// component re-render that may be deferred while a promise is pending.
+function paintBusy() {
+  const existing = document.getElementById('dbdesk-busy')
+  if (!busy.count || !document.body) {
+    clearTimeout(busy.showTimer)
+    if (existing) existing.remove()
+    return
+  }
+  busyStyles()
+  let el = existing
+  if (!el) {
+    el = document.createElement('div')
+    el.id = 'dbdesk-busy'
+    el.setAttribute('role', 'status')
+    el.setAttribute('aria-live', 'polite')
+    el.style.cssText = BUSY_STYLE
+    const spinner = document.createElement('span')
+    spinner.className = 'dbd-busy-spinner'
+    spinner.setAttribute('aria-hidden', 'true')
+    const text = document.createElement('span')
+    text.className = 'dbd-busy-label'
+    el.append(spinner, text)
+  }
+  const label = el.querySelector('.dbd-busy-label')
+  const next = busy.label || 'Working\u2026'
+  if (label.textContent !== next) label.textContent = next
+  // A 20 ms call should not flash a spinner: the pill only joins the page after a real beat.
+  if (!el.isConnected) {
+    clearTimeout(busy.showTimer)
+    busy.showTimer = setTimeout(() => {
+      if (busy.count && !el.isConnected) document.body.appendChild(el)
+    }, 150)
+  }
+}
+
+function busyShift(delta) {
+  busy.count += delta
+  if (busy.count < 0) busy.count = 0
+  if (busy.count === 0) {
+    busy.label = ''
+    clearTimeout(busy.showTimer)
+  }
+  paintBusy()
+}
+
+const call = (path, opts) => {
+  busyShift(1)
+  let pending
+  try {
+    pending = rest(path, opts)
+  } catch (error) {
+    busyShift(-1)
+    throw error
+  }
+  const settle = () => busyShift(-1)
+  if (pending && typeof pending.finally === 'function') pending.finally(settle)
+  else settle()
+  return pending
+}
 
 /** REST failures arrive as `400: {"detail": "..."}`; show the detail alone. */
 function errText(error) {
@@ -6081,6 +6177,11 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const [offset, setOffset] = useState(0)
   const [data, setData] = useState(null)
   const [dataLoading, setDataLoading] = useState(false)
+  // Two loads can be in flight — a table click while a page is still coming back. A plain boolean then
+  // clears "loading" when the *older* request finishes, and a slow first response can overwrite newer
+  // rows. Sequence numbers make the newest request the only one allowed to write results or lower a flag.
+  const dataSeq = useRef(0)
+  const querySeq = useRef(0)
   const [columnsMeta, setColumnsMeta] = useState([])
   const [sql, setSql] = useState('select * from ')
 
@@ -6305,6 +6406,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     setTree([])
     if (!activeId) return
     let cancelled = false
+    busyHint('Loading schema\u2026')
     setTreeLoading(true)
     setErr('')
     call(`/connections/${activeId}/tree?database=${encodeURIComponent(activeDb)}`)
@@ -6479,6 +6581,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     async (nextOffset, nextOrder) => {
       if (!activeId || !selected) return
       const ord = nextOrder || order
+      const seq = ++dataSeq.current
+      busyHint('Loading rows\u2026')
       setDataLoading(true)
       setSelection(null)
       setSelectedRows([])
@@ -6499,12 +6603,14 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
             filters: filters.filter((item) => item.enabled !== false)
           }
         })
-        setData(result)
+        if (seq === dataSeq.current) setData(result)
       } catch (error) {
-        setData(null)
-        setErr(errText(error))
+        if (seq === dataSeq.current) {
+          setData(null)
+          setErr(errText(error))
+        }
       } finally {
-        setDataLoading(false)
+        if (seq === dataSeq.current) setDataLoading(false)
       }
     },
     [activeId, activeDb, selected, limit, offset, order, filters]
@@ -6708,12 +6814,15 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   const runQuery = useCallback(async () => {
     if (!activeId) return
+    const seq = ++querySeq.current
+    busyHint('Running query\u2026')
     setQueryLoading(true)
     setErr('')
     const body = { connection_id: activeId, database: activeDb, sql, limit: 500 }
     try {
       try {
         const result = await call('/query', { method: 'POST', body })
+        if (seq !== querySeq.current) return
         setQuery(result)
         setTabs((current) =>
           current.map((entry) =>
@@ -6735,6 +6844,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
           method: 'POST',
           body: approvalId ? { ...body, approval_id: approvalId } : body
         })
+        if (seq !== querySeq.current) return
         setQuery(result)
         setTabs((current) =>
           current.map((entry) =>
@@ -6745,10 +6855,12 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
         )
       }
     } catch (error) {
-      setQuery(null)
-      setErr(errText(error))
+      if (seq === querySeq.current) {
+        setQuery(null)
+        setErr(errText(error))
+      }
     } finally {
-      setQueryLoading(false)
+      if (seq === querySeq.current) setQueryLoading(false)
     }
   }, [activeId, activeDb, sql, activeTabId])
 
@@ -7084,6 +7196,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   const loadMore = async () => {
     if (!data || !selected || !activeId) return
+    const seq = ++dataSeq.current
+    busyHint('Loading more rows\u2026')
     setDataLoading(true)
     setErr('')
     try {
@@ -7101,17 +7215,19 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
           filters
         }
       })
-      setData({
-        ...result,
-        rows: [...data.rows, ...result.rows],
-        offset: 0,
-        limit: data.rows.length + result.rows.length
-      })
-      setAppended(true)
+      if (seq === dataSeq.current) {
+        setData({
+          ...result,
+          rows: [...data.rows, ...result.rows],
+          offset: 0,
+          limit: data.rows.length + result.rows.length
+        })
+        setAppended(true)
+      }
     } catch (error) {
-      setErr(errText(error))
+      if (seq === dataSeq.current) setErr(errText(error))
     } finally {
-      setDataLoading(false)
+      if (seq === dataSeq.current) setDataLoading(false)
     }
   }
 

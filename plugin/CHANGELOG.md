@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.14
+
+- A wait now looks like a wait. Loading rows, running a query and loading a schema all show the same
+  small pill with a spinner and a word saying which one is happening — before this, a heavy filter or
+  a cold page changed nothing on screen, so the window looked asleep.
+- Fixed a race behind that: two loads in flight (a table click while a page was still coming back)
+  could clear the "loading" state early, and a slow first response could overwrite the newer rows.
+  The newest request now wins, for results, errors and the flag.
+
 ## 0.8.13
 
 - Keyboard navigation in the tree and the data grid: one tab stop per pane, arrow keys to move,
