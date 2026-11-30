@@ -33,7 +33,7 @@ class KeyboardCellTest(unittest.TestCase):
         self.assertLess(body.index("window.getSelection()"), body.index("cell.innerText"))
 
     def test_a_read_only_table_gets_a_viewer_not_an_editor(self):
-        body = between("  const openCell = (rowIndex, columnIndex, value, rect) => {", "  const previewMutation")
+        body = between("  const openCell = (rowIndex, columnIndex, value, rect, hint) => {", "  const previewMutation")
         self.assertIn("const writable = Boolean(active && !active.readonly", body)
         self.assertIn("editCell(rowIndex, columnIndex, value, rect)", body)
         self.assertIn("readOnly: true", body)
@@ -65,6 +65,21 @@ class KeyboardCellTest(unittest.TestCase):
         body = between("onClick: onSelectCell", "onTouchStart")
         self.assertIn("window.getSelection()", body)
         self.assertIn("if (picked) return", body)
+
+    def test_a_drag_that_hits_the_edge_hands_over_to_the_viewer(self):
+        """A truncated cell has nowhere to drag to; the rest of the value lives in the viewer."""
+        body = between("onMouseUp: (event) => {", "onTouchStart: onLongPress")
+        self.assertIn("atEdge", body)
+        self.assertIn("cutOff", body)
+        self.assertIn("onOpenCell(ri, ci, value, box, { selectTo: picked.length })", body)
+        # the CSS ellipsis makes scrollWidth useless here; the text itself is measured
+        self.assertIn("createRange()", body)
+        self.assertIn("selectNodeContents(span)", body)
+
+    def test_the_viewer_keeps_what_was_already_selected(self):
+        body = between("if (!readOnly || !editor.selectTo) return", "  const top = Math.max")
+        self.assertIn("setSelectionRange(", body)
+        self.assertIn("field.focus()", body)
 
     def test_double_click_also_works_when_the_table_takes_no_writes(self):
         body = between("onDoubleClick:", "children:\n                              fkMap")

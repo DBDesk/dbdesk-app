@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.21
+
+- A drag that runs into the right edge of a **truncated** cell opens the viewer and keeps what was
+  already selected, so the rest of a long value is reachable with Shift+End instead of the drag simply
+  stopping at the ellipsis. A drag that stays inside the cell still just selects text.
+- Truncation is measured from the text itself: the CSS ellipsis leaves scrollWidth equal to
+  clientWidth, so the box cannot tell you whether anything is cut off.
+
 ## 0.8.20
 
 - Text inside a cell is selectable in place: drag across a value to highlight part of it and Ctrl+C

@@ -1481,6 +1481,32 @@ function Grid({
                                   onSelectCell(ri, ci, event.shiftKey)
                                 }
                               : undefined,
+                            onMouseUp: (event) => {
+                              // A drag that runs out of cell has nowhere left to go: the text is cut
+                              // off by the ellipsis. Finish the gesture in the viewer, where the rest
+                              // of the value is reachable, keeping what was already selected.
+                              if (!onOpenCell || !event.currentTarget) return
+                              const picked = typeof window !== 'undefined'
+                                ? String(window.getSelection() || '')
+                                : ''
+                              if (!picked) return
+                              const box = event.currentTarget.getBoundingClientRect()
+                              const range = window.getSelection().getRangeAt(0).getBoundingClientRect()
+                              // The ellipsis comes from the CSS, so scrollWidth often equals clientWidth:
+                              // measure the text itself instead of trusting the box.
+                              const span = event.currentTarget.querySelector('.dbd-cell-inner')
+                              const textWidth = span
+                                ? (() => {
+                                    const range = document.createRange()
+                                    range.selectNodeContents(span)
+                                    return range.getBoundingClientRect().width
+                                  })()
+                                : 0
+                              const cutOff = textWidth > event.currentTarget.clientWidth + 2
+                              const atEdge = range.right >= box.right - 8
+                              if (!cutOff || !atEdge) return
+                              onOpenCell(ri, ci, value, box, { selectTo: picked.length })
+                            },
                             onTouchStart: onLongPress
                               ? (event) => {
                                   cancelTouch()
@@ -1650,6 +1676,17 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
       setBusy(false)
     }
   }
+
+  // When the viewer was opened from a drag that hit the edge of a truncated cell, keep what the user
+  // had already picked and leave the caret at its end so the selection can be extended here.
+  useEffect(() => {
+    if (!readOnly || !editor.selectTo) return
+    const field = document.querySelector('[data-dbdesk-editor="readonly"]')
+    if (!field) return
+    const end = Math.min(Number(editor.selectTo) || 0, field.value.length)
+    field.focus()
+    field.setSelectionRange(Math.max(0, end > 0 ? 0 : 0), end)
+  }, [readOnly])
 
   const top = Math.max(8, Math.min(window.innerHeight - 220, editor.rect.bottom + 4))
   const left = Math.max(8, Math.min(window.innerWidth - 300, editor.rect.left))
@@ -7679,7 +7716,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   /** Enter / F2 / double-click on a cell: edit it if this table takes writes, otherwise just show it
    *  in a real text field so part of the value can be selected and copied. */
-  const openCell = (rowIndex, columnIndex, value, rect) => {
+  const openCell = (rowIndex, columnIndex, value, rect, hint) => {
     if (!data || !data.columns) return
     const source = data.columns[columnIndex]
     const meta = columnsMeta.find((column) => column.name === (source && source.name))
@@ -7689,7 +7726,15 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       editCell(rowIndex, columnIndex, value, rect)
       return
     }
-    setEditor({ rowIndex, columnIndex, value, rect, column: meta, readOnly: true })
+    setEditor({
+      rowIndex,
+      columnIndex,
+      value,
+      rect,
+      column: meta,
+      readOnly: true,
+      selectTo: hint && hint.selectTo ? hint.selectTo : 0
+    })
   }
 
   const previewMutation = (path, body) =>
