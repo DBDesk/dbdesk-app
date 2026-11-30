@@ -146,3 +146,29 @@ body {
   cursor: pointer;
 }
 .dbd-update-dismiss:hover { background: var(--ui-bg-quaternary); color: var(--ui-text-secondary); }
+
+
+/* Connection cards on the start screen.
+   A fixed 2- or 3-column grid left a third of a wide window empty when the user had two connections,
+   and squeezed them when they had twelve. Flex with a 300px basis does what the eye expects: cards share
+   the row evenly however many there are, and wrap into as many rows as needed. */
+.dbd-conn-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  column-gap: 1.5rem;
+  row-gap: 1.25rem;
+}
+.dbd-conn-grid > * {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+.dbd-conn-grid > .dbd-conn-grid-heading {
+  flex: 1 1 100%;
+}
+/* A group of many connections is one cell holding a column of rows. */
+.dbd-conn-grid > .dbd-conn-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

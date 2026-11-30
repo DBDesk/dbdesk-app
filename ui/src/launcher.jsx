@@ -371,7 +371,7 @@ export default function Launcher({
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto bg-background text-foreground">
-      <div className="mx-auto flex w-full max-w-[860px] flex-col gap-5 px-6 py-12">
+      <div className="mx-auto flex w-full max-w-[2100px] flex-col gap-5 px-6 py-10 lg:px-10 xl:px-14 2xl:py-14">
         <div className="flex items-center gap-3">
           <span className="flex size-11 items-center justify-center rounded-[10px] bg-primary/10 text-primary">
             <Codicon name="database" className="text-xl" />
@@ -511,7 +511,7 @@ export default function Launcher({
           </div>
         ) : null}
 
-        <div className="relative">
+        <div className="relative w-full max-w-[560px]">
           <Codicon
             name="search"
             className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-(--ui-text-tertiary)"
@@ -565,23 +565,46 @@ export default function Launcher({
             Nothing matches “{query}”.
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
-            {groups.map(([group, items]) => (
-              <div key={group} className="flex flex-col gap-0.5">
-                <div className="px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-tertiary) uppercase">
+          <div className="dbd-conn-grid">
+            {/* The list used to be one column whatever the window size, which left most of a wide
+                screen empty. Groups become columns of cards — and when there is only one group its
+                connections spread across the columns themselves, so a wide window is not a wide
+                empty margin. */}
+            {groups.map(([group, items]) =>
+              groups.length === 1 ? (
+                [<div
+                  key={`h:${group}`}
+                  className="dbd-conn-grid-heading px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-tertiary) uppercase"
+                >
                   {group === 'Ungrouped' ? 'Connections' : group}
+                </div>].concat(
+                  items.map((connection) => (
+                    <ConnectionRow
+                      key={connection.id}
+                      connection={connection}
+                      onOpen={onOpen}
+                      onExport={setExportTarget}
+                      onMenu={(connection, x, y) => setMenu({ connection, x, y })}
+                    />
+                  ))
+                )
+              ) : (
+                <div key={group} className="dbd-conn-group">
+                  <div className="px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-tertiary) uppercase">
+                    {group === 'Ungrouped' ? 'Connections' : group}
+                  </div>
+                  {items.map((connection) => (
+                    <ConnectionRow
+                      key={connection.id}
+                      connection={connection}
+                      onOpen={onOpen}
+                      onExport={setExportTarget}
+                      onMenu={(connection, x, y) => setMenu({ connection, x, y })}
+                    />
+                  ))}
                 </div>
-                {items.map((connection) => (
-                  <ConnectionRow
-                    key={connection.id}
-                    connection={connection}
-                    onOpen={onOpen}
-                    onExport={setExportTarget}
-                    onMenu={(connection, x, y) => setMenu({ connection, x, y })}
-                  />
-                ))}
-              </div>
-            ))}
+              )
+            )}
           </div>
         )}
 
