@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.20
+
+- Text inside a cell is selectable in place: drag across a value to highlight part of it and Ctrl+C
+  copies exactly that. No editor needed, and a drag no longer moves the cell cursor — the user is
+  picking characters, not navigating.
+- The status line now says so: "Enter or double-click a cell to edit · drag to select text".
+
 ## 0.8.19
 
 - **Enter** (or F2) on a focused cell now opens the cell itself, with a blinking caret, so part of a

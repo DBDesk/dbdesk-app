@@ -286,6 +286,15 @@ function errText(error) {
 
 const STYLES = `
 .dbd-app { font-size: 12px; }
+
+/* Selecting a fragment of a value should work in place, not only after Enter opens the cell.
+   The rule lives on the inner span so the padding around it still belongs to the grid, and so a
+   drag that starts in the gutter stays a grid gesture. */
+.dbd-app td[data-cell] { user-select: text; }
+.dbd-app td[data-cell] .dbd-cell-inner { cursor: text; }
+.dbd-app td[data-cell]::selection, .dbd-app td[data-cell] *::selection {
+  background: color-mix(in srgb, var(--ui-text-primary, #111) 22%, transparent);
+}
 .dbd-app input, .dbd-app select, .dbd-app textarea { border-radius: 3px; }
 /* Flat, high-contrast selects: the native macOS popup button draws a glossy
  * gradient that is hard to read against our toolbar backgrounds. */
@@ -1462,7 +1471,15 @@ function Grid({
                               : undefined,
                             title: isNull ? 'NULL' : text,
                             onClick: onSelectCell
-                              ? (event) => onSelectCell(ri, ci, event.shiftKey)
+                              ? (event) => {
+                                  // A drag that selects text must not also move the cell cursor: the
+                                  // user is picking characters, not navigating.
+                                  const picked = typeof window !== 'undefined'
+                                    ? String(window.getSelection() || '')
+                                    : ''
+                                  if (picked) return
+                                  onSelectCell(ri, ci, event.shiftKey)
+                                }
                               : undefined,
                             onTouchStart: onLongPress
                               ? (event) => {
@@ -9943,7 +9960,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                             ? jsx('span', {
                                 key: 'hint',
                                 className: 'hidden text-[10.5px] whitespace-nowrap text-(--ui-text-tertiary) xl:inline',
-                                children: 'double-click a cell to edit · click # for record'
+                                children: 'Enter or double-click a cell to edit · drag to select text · click # for record'
                               })
                             : selected && active && !active.readonly && pkColumns.length === 0
                               ? jsx('span', {

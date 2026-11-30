@@ -56,6 +56,16 @@ class KeyboardCellTest(unittest.TestCase):
         self.assertIn("selectionEnd", body)
         self.assertIn("field.value.slice(start, end)", body)
 
+    def test_cell_text_can_be_selected_in_place(self):
+        """Dragging inside a cell should select characters, without opening the editor."""
+        self.assertIn(".dbd-app td[data-cell] { user-select: text; }", PLUGIN)
+        self.assertIn(".dbd-app td[data-cell] .dbd-cell-inner { cursor: text; }", PLUGIN)
+
+    def test_a_text_drag_does_not_move_the_cell_cursor(self):
+        body = between("onClick: onSelectCell", "onTouchStart")
+        self.assertIn("window.getSelection()", body)
+        self.assertIn("if (picked) return", body)
+
     def test_double_click_also_works_when_the_table_takes_no_writes(self):
         body = between("onDoubleClick:", "children:\n                              fkMap")
         self.assertIn("onOpenCell || editable", body)
