@@ -1545,9 +1545,12 @@ function Grid({
                     })
                   ]
                     .concat(
-                      row.map((value, ci) => {
-                        if (columns[ci] && hiddenSet.has(columns[ci].name)) return null
-                        const isNull = value === null
+                      columns.map((col, ci) => {
+                        if (hiddenSet.has(col.name)) return null
+                        // `valueIndex` is where this column's value sits in the row array. Drawing by
+                        // row position instead would pair a reordered header with someone else's value.
+                        const value = row[col.valueIndex === undefined ? ci : col.valueIndex]
+                        const isNull = value === null || value === undefined
                         const text = isNull ? 'NULL' : String(value)
                         return jsx(
                           'td',
@@ -1564,11 +1567,11 @@ function Grid({
                               inSel(ri, ci) && 'dbd-selected',
                               sel && sel.r0 === ri && sel.c0 === ci && 'dbd-selected-anchor'
                             ),
-                            style: columns[ci] && colWidths[columns[ci].name]
+                            style: colWidths[col.name]
                               ? {
-                                  width: colWidths[columns[ci].name],
-                                  minWidth: colWidths[columns[ci].name],
-                                  maxWidth: colWidths[columns[ci].name],
+                                  width: colWidths[col.name],
+                                  minWidth: colWidths[col.name],
+                                  maxWidth: colWidths[col.name],
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis'
                                 }
@@ -7313,12 +7316,23 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   // name that arrived after the last reorder (a new column) simply lands at the end.
   const orderedColumns = (() => {
     const columns = data && Array.isArray(data.columns) ? data.columns : null
-    if (!columns || !columnOrder.length) return columns
-    const rank = new Map(columnOrder.map((name, index) => [name, index]))
-    const fallback = columnOrder.length + 1
-    return [...columns].sort(
-      (a, b) => (rank.has(a.name) ? rank.get(a.name) : fallback) - (rank.has(b.name) ? rank.get(b.name) : fallback)
-    )
+    if (!columns) return columns
+    const withIndex = columns.map((column, index) => ({ ...column, valueIndex: index }))
+    if (columnOrder.length) {
+      const rank = new Map(columnOrder.map((name, index) => [name, index]))
+      const fallback = columnOrder.length + 1
+      return [...withIndex].sort(
+        (a, b) => (rank.has(a.name) ? rank.get(a.name) : fallback) - (rank.has(b.name) ? rank.get(b.name) : fallback)
+      )
+    }
+    // No user order: show the table's own order — the column metadata, which is read from the catalogue by
+    // ordinal position. The row payload is *not* a reliable source: a driver or gateway may hand back its
+    // columns in whatever order it pleases (alphabetical, for one), which silently relaid the whole grid.
+    if (!columnsMeta.length) return withIndex
+    const position = new Map(columnsMeta.map((column, index) => [column.name, index]))
+    const after = columnsMeta.length + 1
+    const rankOf = (column) => (position.has(column.name) ? position.get(column.name) : after)
+    return [...withIndex].sort((a, b) => rankOf(a) - rankOf(b))
   })()
   const reorderColumn = (fromName, toName) => {
     const names = ((orderedColumns || []).map((column) => column.name) || []).filter(Boolean)
@@ -9219,6 +9233,19 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                     className:
                       'absolute top-full right-0 z-50 mt-1 flex w-48 flex-col rounded-[4px] border border-(--ui-stroke-secondary) bg-background p-1 shadow-xl',
                     children: [
+                      columnOrder.length
+                        ? jsx('button', {
+                            type: 'button',
+                            className:
+                              'rounded-[3px] px-2 py-1 text-left text-[11px] hover:bg-(--chrome-action-hover)',
+                            onClick: () => {
+                              setHeaderMenuOpen(false)
+                              // back to the table's own order, not to "whatever the last drag produced"
+                              setColumnOrder([])
+                            },
+                            children: 'Reset column order'
+                          })
+                        : null,
                       jsx('button', {
                         type: 'button',
                         className:

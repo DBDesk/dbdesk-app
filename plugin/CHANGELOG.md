@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.24
+
+- Columns now default to the table's own order — the catalogue's ordinal position, which is what the
+  database itself says. The row payload is not a reliable source: a driver or gateway can hand its columns
+  back in any order it likes (a JSON round-trip makes it alphabetical), and that silently relaid the grid.
+- Reordering no longer moves values under the wrong header. The grid drew cells by walking the *row*, so a
+  moved column paired a new header with somebody else's value; each column now carries where its value
+  lives in the row.
+- The header menu gained "Reset column order" for going back to the table's own order after dragging.
 ## 0.8.23
 
 - Column headers can be dragged left and right, Excel-style: the dragged header dims, the one it will land

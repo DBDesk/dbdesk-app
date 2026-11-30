@@ -81,9 +81,11 @@ class OrderIsViewStateTest(unittest.TestCase):
         effect = block("  // Keep the store warm: tabs, the active one, and the view state behind it.", 700)
         self.assertIn("columnOrder]", effect)
 
-    def test_a_table_with_no_saved_order_keeps_the_server_order(self):
-        helper = block("  const orderedColumns = (() => {", 300)
-        self.assertIn("if (!columns || !columnOrder.length) return columns", helper)
+    def test_a_table_with_no_saved_order_keeps_the_table_order(self):
+        """Not the payload's order — the catalogue's: see tests/test_column_default_order.py."""
+        helper = block("  const orderedColumns = (() => {", 1200)
+        self.assertIn("if (!columnsMeta.length) return withIndex", helper)
+        self.assertIn("const position = new Map(columnsMeta.map((column, index) => [column.name, index]))", helper)
 
 
 class KeyboardTest(unittest.TestCase):
