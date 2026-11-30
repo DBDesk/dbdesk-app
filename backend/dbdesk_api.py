@@ -123,7 +123,34 @@ PSQL = shutil.which("psql") or "/usr/bin/psql"
 SSH = shutil.which("ssh") or "/usr/bin/ssh"
 MYSQL = shutil.which("mysql") or shutil.which("mariadb") or "/usr/bin/mysql"
 NULL_SENTINEL = "\u2400"
-QUERY_TIMEOUT = 30
+DEFAULT_QUERY_TIMEOUT = 30  # seconds; a statement may not run longer than this
+MIN_QUERY_TIMEOUT = 5
+MAX_QUERY_TIMEOUT = 600
+
+
+def query_timeout() -> int:
+    """Seconds a statement may run, from the user's settings. 0 means "no limit".
+
+    A slow query used to be one number for everyone: 30 s, baked into a module constant. That is both too
+    long for someone who wants a filter to fail fast and too short for a report on a large warehouse, so
+    it is a preference now. Reads prefs.json directly (the same file the settings dialog writes) rather
+    than importing the gateway, which imports this module.
+    """
+    try:
+        value = json.loads((_data_dir() / "prefs.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return DEFAULT_QUERY_TIMEOUT
+    try:
+        seconds = int(value.get("query_timeout", DEFAULT_QUERY_TIMEOUT))
+    except (TypeError, ValueError):
+        return DEFAULT_QUERY_TIMEOUT
+    if seconds <= 0:
+        return 0
+    return max(MIN_QUERY_TIMEOUT, min(MAX_QUERY_TIMEOUT, seconds))
+
+
+# Kept for the call sites that still want a plain number, and for tests that imported it.
+QUERY_TIMEOUT = DEFAULT_QUERY_TIMEOUT
 # One page of rows is capped here rather than by trust in the caller. 2000 rows of a wide
 # table is ~900 KB of JSON and lands in ~40 ms locally, which is still one frame budget; the
 # grid draws 100-ish rows of it and virtualises the rest.
@@ -807,7 +834,7 @@ def _pg_run_csv(conn: dict[str, Any], sql: str) -> str:
     try:
         proc = subprocess.run(  # codeql[py/command-line-injection]  argv values are checked by _cli_arg()
             cmd, input=sql + ";\n", text=True, capture_output=True,
-            env=_pg_env(conn, True), timeout=QUERY_TIMEOUT + 15,
+            env=_pg_env(conn, True), timeout=query_timeout() + 15,
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(408, "export timed out") from exc
@@ -1591,7 +1618,9 @@ def _pg_open_native(conn: dict[str, Any]):
         application_name="dbdesk",
     )
     with db.cursor() as cur:
-        cur.execute(f"SET statement_timeout = {int(QUERY_TIMEOUT * 1000)}")
+        limit_ms = query_timeout() * 1000
+        if limit_ms:
+            cur.execute(f"SET statement_timeout = {int(limit_ms)}")
         if readonly:
             cur.execute("SET default_transaction_read_only = on")
     return db
@@ -1794,9 +1823,10 @@ def _run_cli(
 
 def _pg_run(
     conn: dict[str, Any], script: str, *, readonly: bool = True,
-    timeout: int = QUERY_TIMEOUT, token: str = "",
+    timeout: int | None = None, token: str = "",
 ) -> str:
     kind = _kind(conn)
+    timeout = query_timeout() if timeout is None else timeout
     cmd = [
         PSQL, "-X", "-q", "--csv", "-P", f"null={NULL_SENTINEL}", "-v", "ON_ERROR_STOP=1",
         "-h", _cli_arg("Host", conn.get("host") or "127.0.0.1"),
@@ -1827,7 +1857,7 @@ def _pg_raw(conn: dict[str, Any], script: str) -> str:
     try:
         proc = subprocess.run(  # codeql[py/command-line-injection]  argv values are checked by _cli_arg()
             cmd, input=script, text=True, capture_output=True,
-            env=_pg_env(conn, True), timeout=QUERY_TIMEOUT + 5,
+            env=_pg_env(conn, True), timeout=query_timeout() + 5,
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(408, "schema read timed out") from exc
@@ -2176,9 +2206,10 @@ def _my_env(conn: dict[str, Any]) -> dict[str, str]:
 
 def _my_exec(
     conn: dict[str, Any], sql: str, *, init: str | None = None,
-    timeout: int = QUERY_TIMEOUT, token: str = "",
+    timeout: int | None = None, token: str = "",
 ) -> str:
     kind = _kind(conn)
+    timeout = query_timeout() if timeout is None else timeout
     cmd = [
         MYSQL, "--batch", "--connect-timeout=8",
         "-h", _cli_arg("Host", conn.get("host") or "127.0.0.1"),
@@ -2242,7 +2273,7 @@ def _parse_my(out: str) -> tuple[list[dict[str, str]], list[list[Any]]]:
 
 def _my_run(
     conn: dict[str, Any], sql: str, *, readonly: bool,
-    timeout: int = QUERY_TIMEOUT, token: str = "",
+    timeout: int | None = None, token: str = "",
 ) -> str:
     init = _my_readonly_init(conn) if readonly else None
     return _my_exec(conn, sql, init=init, timeout=timeout, token=token)
@@ -2458,7 +2489,7 @@ def _ms_open(conn: dict[str, Any]):
         "password": str(conn.get("password") or ""),
         "database": str(conn.get("dbname") or ""),
         "login_timeout": 10,
-        "timeout": QUERY_TIMEOUT,
+        "timeout": query_timeout(),
         "charset": "UTF-8",
         "appname": "DB Desk",
         "autocommit": True,
@@ -2829,7 +2860,7 @@ def _ch_url(conn: dict[str, Any], readonly: bool) -> str:
     query = {"database": str(conn.get("dbname") or "default"), "default_format": "JSONCompact"}
     if readonly:
         query["readonly"] = "1"
-    query["max_execution_time"] = str(QUERY_TIMEOUT)
+    query["max_execution_time"] = str(query_timeout() or 0)
     return f"{scheme}://{host}:{port}{path}?{urllib.parse.urlencode(query)}"
 
 
@@ -2856,7 +2887,7 @@ def _ch_headers(conn: dict[str, Any]) -> dict[str, str]:
     )
 
 
-def _ch_request(conn: dict[str, Any], sql: str, *, readonly: bool = True, timeout: int = QUERY_TIMEOUT) -> str:
+def _ch_request(conn: dict[str, Any], sql: str, *, readonly: bool = True, timeout: int | None = None) -> str:
     headers = _ch_headers(conn)
     request = urllib.request.Request(
         _ch_url(conn, readonly), data=sql.encode("utf-8"), headers=headers, method="POST"
@@ -3159,13 +3190,19 @@ def _sqlite_rows(
     db = _sqlite_open(conn, readonly=True)
     if token:
         cancellation.start(token, "sqlite", db.interrupt)
+    time_limit = query_timeout()
+    if time_limit:
+        deadline = started + time_limit
+        db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 20000)
     try:
         cursor = db.execute(sql)
         names = [column[0] for column in cursor.description or []]
         rows = [[_sqlite_cell(value) for value in row] for row in cursor.fetchmany(limit + 1)]
     except sqlite3.Error as exc:
         if "interrupt" in str(exc).lower():
-            raise HTTPException(499, "cancelled") from exc
+            if token and cancellation.cancel(token)["ok"]:
+                raise HTTPException(499, "cancelled") from exc
+            raise HTTPException(408, f"query timed out after {query_timeout()}s") from exc
         raise HTTPException(400, f"SQLite: {exc}") from exc
     finally:
         db.close()
@@ -3186,6 +3223,12 @@ def _sqlite_query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]
     # it is safe to register here because this whole function runs in a worker thread.
     if token:
         cancellation.start(token, "sqlite", db.interrupt)
+    time_limit = query_timeout()
+    if time_limit:
+        # SQLite has no statement timeout; the progress handler is its only hook, and returning
+        # non-zero from it aborts the running statement with "interrupted".
+        deadline = started + time_limit
+        db.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 20000)
     try:
         cursor = db.execute(sql)
         if cursor.description:
@@ -3197,7 +3240,10 @@ def _sqlite_query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]
             db.commit()
     except sqlite3.Error as exc:
         if "interrupt" in str(exc).lower():
-            raise HTTPException(499, "cancelled") from exc
+            # aborted either by the user's Stop or by the timeout; say which
+            if token and cancellation.cancel(token)["ok"]:
+                raise HTTPException(499, "cancelled") from exc
+            raise HTTPException(408, f"query timed out after {query_timeout()}s") from exc
         raise HTTPException(400, f"SQLite: {exc}") from exc
     finally:
         db.close()
@@ -3780,7 +3826,7 @@ def _mcp_post(
     )
     try:
         with urllib.request.urlopen(
-            request, timeout=QUERY_TIMEOUT, context=_ssl_context()
+            request, timeout=query_timeout() or 3600, context=_ssl_context()
         ) as response:
             content_type = response.headers.get_content_type()
             session = response.headers.get("Mcp-Session-Id") or session_id
@@ -4177,7 +4223,7 @@ def _mcp_call(conn: dict[str, Any], sql: str) -> Any:
     except Exception as exc:
         raise HTTPException(500, f"MCP client unavailable: {exc}") from exc
     try:
-        raw = _make_tool_handler(server, tool, QUERY_TIMEOUT)({argument: sql})
+        raw = _make_tool_handler(server, tool, query_timeout())({argument: sql})
     except Exception as exc:
         raise HTTPException(502, f"MCP call failed: {exc}") from exc
     return _mcp_unwrap(raw)

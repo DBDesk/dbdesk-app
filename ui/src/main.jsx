@@ -15,28 +15,22 @@ import { HOMEPAGE_URL, openExternal } from './open-link.js'
 import { registerServiceWorker } from './pwa.js'
 import UpdatePill from './update-pill.jsx'
 import { rest, onNotify } from './sdk-shim.jsx'
+import { hydrateUiState, uiGet, uiSet } from './ui-state.js'
 
 const ACTIVE_KEY = 'dbdesk.activeConnection'
-const APP_VERSION = '0.14.1'
+// Injected by vite.config.js from package.json — never hand-written here again.
+const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'
 const ZOOM_KEY = 'dbdesk.zoom'
 const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 
 function readZoom() {
-  try {
-    const value = Number(localStorage.getItem(ZOOM_KEY))
-    return ZOOM_STEPS.includes(value) ? value : 1
-  } catch {
-    return 1
-  }
+  const value = Number(uiGet(ZOOM_KEY))
+  return ZOOM_STEPS.includes(value) ? value : 1
 }
 
 async function applyZoom(scale) {
   const value = ZOOM_STEPS.includes(scale) ? scale : 1
-  try {
-    localStorage.setItem(ZOOM_KEY, String(value))
-  } catch {
-    /* private mode */
-  }
+  uiSet(ZOOM_KEY, String(value))
   if (window.__TAURI_INTERNALS__) {
     try {
       const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
@@ -410,6 +404,12 @@ function Shell() {
 }
 
 registerServiceWorker()
+
+// The sidecar is the only store that survives a new port (every launch is a new origin), so wait for it
+// before painting: a window that paints at 100% and then jumps to 150% is worse than one that pauses.
+await hydrateUiState()
+// plugin.js is copied verbatim into the Hermes plugin, so it cannot import this module; it asks the shell.
+window.__dbdeskUi = { get: uiGet, set: uiSet }
 
 createRoot(document.getElementById('root')).render(
   <>

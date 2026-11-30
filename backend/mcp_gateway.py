@@ -259,9 +259,15 @@ def _load_prefs() -> dict[str, Any]:
     appearance = str(value.get("appearance") or "system").lower()
     if appearance not in APPEARANCES:
         appearance = "system"
+    try:
+        timeout = int(value.get("query_timeout", 30))
+    except (TypeError, ValueError):
+        timeout = 30
+    timeout = 0 if timeout <= 0 else max(5, min(600, timeout))
     return {
         "notifications": bool(value.get("notifications", True)),
         "appearance": appearance,
+        "query_timeout": timeout,
     }
 
 
@@ -1184,6 +1190,49 @@ async def update_connection_draft(draft_id: str, action: str) -> dict[str, Any]:
     return {"draft": entry}
 
 
+UI_STATE_LIMIT = 512 * 1024  # bytes; tabs and widths, not query results
+
+
+def _ui_state_path() -> Path:
+    return _data_dir() / "ui-state.json"
+
+
+@runtime_router.get("/ui-state")
+async def get_ui_state() -> dict[str, Any]:
+    """The window's own memory: zoom, last connection, open tabs.
+
+    It cannot live in the webview's localStorage: the app is served from a sidecar on a free port, so every
+    launch is a new origin and the store starts empty — which is exactly how the zoom level and the open
+    tabs were being forgotten.
+    """
+    try:
+        value = json.loads(_ui_state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+@runtime_router.post("/ui-state")
+async def set_ui_state(body: dict[str, Any]) -> dict[str, Any]:
+    with _LOCK:
+        state = await get_ui_state()
+        for key, value in (body or {}).items():
+            if isinstance(key, str) and isinstance(value, str) and len(key) < 120:
+                state[key] = value
+        encoded = json.dumps(state, indent=2)
+        if len(encoded.encode("utf-8")) > UI_STATE_LIMIT:
+            # Keep the newest keys rather than refusing the write: the big one is always a stale tab list.
+            keep = dict(list(state.items())[-40:])
+            encoded = json.dumps(keep, indent=2)
+            state = keep
+        path = _ui_state_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(encoded, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    return state
+
+
 @runtime_router.get("/prefs")
 async def get_prefs() -> dict[str, Any]:
     return _load_prefs()
@@ -1199,5 +1248,11 @@ async def set_prefs(body: dict[str, Any]) -> dict[str, Any]:
             appearance = str(body.get("appearance") or "").lower()
             if appearance in APPEARANCES:
                 prefs["appearance"] = appearance
+        if "query_timeout" in body:
+            try:
+                seconds = int(body.get("query_timeout"))
+            except (TypeError, ValueError):
+                seconds = 30
+            prefs["query_timeout"] = 0 if seconds <= 0 else max(5, min(600, seconds))
         _save_prefs(prefs)
     return prefs

@@ -52,6 +52,7 @@ export default function SettingsDialog({ open, onClose, version }) {
   const [checking, setChecking] = useState(false)
   const [autoUpdate, setAutoUpdate] = useState(() => autoUpdateEnabled())
   const [notifyEnabled, setNotifyEnabled] = useState(true)
+  const [queryTimeout, setQueryTimeout] = useState(30)
   const [appearance, setAppearance] = useState('system')
   const [backupOpen, setBackupOpen] = useState(false)
   const [backupSecrets, setBackupSecrets] = useState(false)
@@ -88,6 +89,7 @@ export default function SettingsDialog({ open, onClose, version }) {
       .then((value) => {
         setNotifyEnabled(Boolean(value.notifications))
         setAppearance(value.appearance || 'system')
+        setQueryTimeout(Number.isFinite(value.query_timeout) ? value.query_timeout : 30)
       })
       .catch(() => setNotifyEnabled(true))
     rest('/ai/config')
@@ -457,6 +459,32 @@ export default function SettingsDialog({ open, onClose, version }) {
                   {checking ? 'Checking…' : 'Check for updates'}
                 </Button>
               )}
+            </Row>
+            <Row
+              label="Query timeout"
+              hint="Seconds a statement may run before it is stopped. 0 means no limit."
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={600}
+                  step={5}
+                  value={queryTimeout}
+                  onChange={(event) => {
+                    const raw = Number(event.target.value)
+                    const seconds = Number.isFinite(raw) ? Math.max(0, Math.min(600, Math.round(raw))) : 30
+                    setQueryTimeout(seconds)
+                    rest('/prefs', { method: 'POST', body: { query_timeout: seconds } })
+                      .then((value) => setQueryTimeout(value.query_timeout))
+                      .catch(() => {})
+                  }}
+                  className="h-8 w-20 rounded-[3px] border border-(--ui-stroke-secondary) bg-background px-2 text-[12px] outline-none focus:border-primary/60"
+                />
+                <span className="text-[11px] text-(--ui-text-tertiary)">
+                  {queryTimeout === 0 ? 'seconds · no limit' : 'seconds'}
+                </span>
+              </div>
             </Row>
             <Row
               label="Automatic updates"

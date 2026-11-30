@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.22
+
+- Zoom, the last connection and the open tabs are remembered across restarts. They were kept in
+  localStorage, which is scoped to an origin — and the packaged app is served from a sidecar on a *free*
+  port, so every launch was a new origin with an empty store. One cause, three complaints.
+- The query timeout is now a setting (Settings → Query timeout, 5–600 s, 0 = no limit) instead of a
+  fixed 30 s. SQLite finally honours it too: it had no statement timeout at all before.
+- The window's title bar and the updater pill stop lying about the version — it is injected from
+  package.json at build time instead of being typed into `main.jsx` (they said 0.14.1 for two releases).
+
 ## 0.8.21
 
 - A drag that runs into the right edge of a **truncated** cell opens the viewer and keeps what was

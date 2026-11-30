@@ -21,9 +21,16 @@ def between(start_marker: str, end_marker: str) -> str:
 
 class TabMemoryTest(unittest.TestCase):
     def test_the_memory_outlives_the_component(self):
-        """Returning to a database can unmount the app, so localStorage is the honest place."""
-        self.assertIn("localStorage.getItem(TABS_KEY)", PLUGIN)
-        self.assertIn("localStorage.setItem(TABS_KEY", PLUGIN)
+        """Returning to a database can unmount the app, so the store must live outside it.
+
+        It used to be localStorage, which was wrong in the packaged app: the sidecar is served from a free
+        port, so every launch is a new origin and the store started empty. The plugin module asks the
+        shell for a durable store and falls back to localStorage where there is none.
+        """
+        self.assertIn("uiGet(TABS_KEY)", PLUGIN)
+        self.assertIn("uiSet(TABS_KEY", PLUGIN)
+        self.assertIn("window.__dbdeskUi", PLUGIN, "the shell owns the durable store")
+        self.assertIn("localStorage.getItem(key)", PLUGIN, "…and the plugin build still has a fallback")
         self.assertIn("const TABS_KEY = 'dbdesk.tabs.v1'", PLUGIN)
 
     def test_a_scope_is_a_connection_and_a_database(self):

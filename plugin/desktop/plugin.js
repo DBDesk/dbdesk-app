@@ -67,7 +67,7 @@ const TABS_KEEP = 12 // tabs per connection+database; more than this is a browse
 
 function readTabStore() {
   try {
-    const raw = localStorage.getItem(TABS_KEY)
+    const raw = uiGet(TABS_KEY)
     const parsed = raw ? JSON.parse(raw) : {}
     return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
@@ -77,7 +77,7 @@ function readTabStore() {
 
 function writeTabStore(store) {
   try {
-    localStorage.setItem(TABS_KEY, JSON.stringify(store))
+    uiSet(TABS_KEY, JSON.stringify(store))
   } catch {
     /* private mode, or the quota is full: the tabs still work for this session */
   }
@@ -93,6 +93,37 @@ function tabForStorage(tab) {
 }
 
 let rest = null
+
+// The window's memory (zoom, last connection, open tabs) is owned by the shell, which persists it in the
+// sidecar's data folder — localStorage is useless there because every launch is served from a new port
+// and therefore a new origin. This module is also copied verbatim into the Hermes plugin, where no such
+// endpoint exists and the gateway's origin is stable, so it falls back to localStorage instead.
+const uiStore = {
+  get(key) {
+    const host = typeof window !== 'undefined' ? window.__dbdeskUi : null
+    if (host && typeof host.get === 'function') return host.get(key)
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      return null
+    }
+  },
+  set(key, value) {
+    const host = typeof window !== 'undefined' ? window.__dbdeskUi : null
+    if (host && typeof host.set === 'function') {
+      host.set(key, value)
+      return
+    }
+    try {
+      localStorage.setItem(key, value)
+    } catch {
+      /* private mode */
+    }
+  }
+}
+const uiGet = (key) => uiStore.get(key)
+const uiSet = (key, value) => uiStore.set(key, value)
+
 
 // Was the app waiting on something? Answered by a counter around every request to the sidecar, not by
 // per-component flags: a load that a table click starts never set them, and a slow response superseded
@@ -390,7 +421,7 @@ const DEFAULT_LIMIT = 100
 
 function readActive() {
   try {
-    return localStorage.getItem(ACTIVE_KEY) || ''
+    return uiGet(ACTIVE_KEY) || ''
   } catch {
     return ''
   }
@@ -398,7 +429,7 @@ function readActive() {
 
 function writeActive(id) {
   try {
-    localStorage.setItem(ACTIVE_KEY, id || '')
+    uiSet(ACTIVE_KEY, id || '')
   } catch {
     /* private mode */
   }
@@ -406,7 +437,7 @@ function writeActive(id) {
 
 function readDbMap() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(DB_KEY) || '{}')
+    const parsed = JSON.parse(uiGet(DB_KEY) || '{}')
     return parsed && typeof parsed === 'object' ? parsed : {}
   } catch {
     return {}
@@ -415,7 +446,7 @@ function readDbMap() {
 
 function writeDbMap(map) {
   try {
-    localStorage.setItem(DB_KEY, JSON.stringify(map))
+    uiSet(DB_KEY, JSON.stringify(map))
   } catch {
     /* private mode */
   }
@@ -6532,7 +6563,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const [aiOpen, setAiOpen] = useState(false)
   const [openIds, setOpenIds] = useState(() => {
     try {
-      const value = JSON.parse(localStorage.getItem('dbdesk.openConnections') || '[]')
+      const value = JSON.parse(uiGet('dbdesk.openConnections') || '[]')
       return Array.isArray(value) ? value : []
     } catch {
       return []
@@ -6575,14 +6606,14 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const [activeTabId, setActiveTabId] = useState(null)
   const [showColumnTypes, setShowColumnTypes] = useState(() => {
     try {
-      return localStorage.getItem('dbdesk.showColumnTypes') === '1'
+      return uiGet('dbdesk.showColumnTypes') === '1'
     } catch {
       return false
     }
   })
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try {
-      const value = Number(localStorage.getItem('dbdesk.sidebarWidth'))
+      const value = Number(uiGet('dbdesk.sidebarWidth'))
       return Number.isFinite(value) && value >= 180 && value <= 560 ? value : 256
     } catch {
       return 256
@@ -6708,7 +6739,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   useEffect(() => {
     try {
-      localStorage.setItem('dbdesk.openConnections', JSON.stringify(openIds))
+      uiSet('dbdesk.openConnections', JSON.stringify(openIds))
     } catch {
       /* private mode */
     }
@@ -6805,7 +6836,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   useEffect(() => {
     try {
-      localStorage.setItem('dbdesk.sidebarWidth', String(sidebarWidth))
+      uiSet('dbdesk.sidebarWidth', String(sidebarWidth))
     } catch {
       /* private mode */
     }
@@ -6813,7 +6844,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   useEffect(() => {
     try {
-      localStorage.setItem('dbdesk.showColumnTypes', showColumnTypes ? '1' : '0')
+      uiSet('dbdesk.showColumnTypes', showColumnTypes ? '1' : '0')
     } catch {
       /* private mode */
     }
@@ -8564,7 +8595,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
 
   const persistOpenIds = (ids) => {
     try {
-      localStorage.setItem('dbdesk.openConnections', JSON.stringify(ids))
+      uiSet('dbdesk.openConnections', JSON.stringify(ids))
     } catch {
       /* private mode */
     }
