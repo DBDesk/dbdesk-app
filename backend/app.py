@@ -39,7 +39,7 @@ def _app_home() -> Path:
 # The adapter module reads DBDESK_HOME when it resolves its data directory.
 os.environ.setdefault("DBDESK_HOME", str(_app_home()))
 
-from fastapi import FastAPI  # noqa: E402
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -77,6 +77,23 @@ if os.environ.get("DBDESK_SERVER") == "1":
     import server_auth
 
     server_auth.install_server_mode(app)
+
+
+@app.exception_handler(Exception)
+async def _unexpected_error(request, exc):
+    """Say what broke instead of "Internal Server Error".
+
+    A NameError in one engine path reached the user as those three words, with no hint of which query,
+    which driver or which field — the actual message was in a log they will never see. The type and text
+    go to the UI (never a traceback); the traceback goes to the log.
+    """
+    import traceback
+
+    traceback.print_exception(type(exc), exc, exc.__traceback__)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__},
+    )
 
 
 @app.get("/health")

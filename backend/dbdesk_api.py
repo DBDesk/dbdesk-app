@@ -1633,6 +1633,7 @@ def _pg_native_exec(
     *,
     readonly: bool = True,
     limit: int = 0,
+    token: str = "",
 ) -> tuple[list[dict[str, Any]], list[list[Any]]]:
     key = _pool_key(conn, "pg")
     entry = _pool_get(key, lambda: _pg_open_native(conn))
@@ -1640,9 +1641,12 @@ def _pg_native_exec(
     rows: list[list[Any]] = []
     with entry["lock"]:
         if token:
-            # pymysql has no cancel: closing the socket is the only way out, and it drops the pooled
-            # connection so the next query reconnects instead of inheriting a broken one.
-            cancellation.start(token, "mysql-socket", lambda: _my_drop_pooled(key, entry))
+            # psycopg3 can cancel a statement; if it cannot, dropping the pooled connection is the way
+            # out (and makes the next query reconnect rather than inherit a dead one).
+            stop = getattr(entry["conn"], "cancel", None)
+            cancellation.start(
+                token, "postgres", stop if callable(stop) else lambda: _pool_forget(key)
+            )
         try:
             with entry["conn"].cursor() as cur:
                 cur.execute(sql, params)
@@ -1737,6 +1741,10 @@ def _my_native_exec(
     columns: list[dict[str, Any]] = []
     rows: list[list[Any]] = []
     with entry["lock"]:
+        if token:
+            # pymysql has no cancel: closing the socket is the only way out, and the pooled connection is
+            # forgotten so the next query reconnects instead of inheriting a broken one.
+            cancellation.start(token, "mysql-socket", lambda: _my_drop_pooled(key, entry))
         try:
             with entry["conn"].cursor() as cur:
                 cur.execute(sql, params)
@@ -5633,6 +5641,14 @@ def _redis_ddl(conn: dict[str, Any], schema: str, table: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+# `_where_clause_rest` reads this and it was missing, so any column filter on a REST engine raised
+# NameError ("Internal Server Error"). Same symbols the SQL builders use.
+_FILTER_OPS = {
+    "eq": "=", "ne": "<>", "neq": "<>", "gt": ">", "lt": "<", "gte": ">=", "lte": "<=",
+    "=": "=", "!=": "<>", ">": ">", "<": "<", ">=": ">=", "<=": "<=",
+}
+
+
 def _where_clause_rest(kind: str, filters: Any, columns: Any, conn: dict[str, Any]) -> str:
     """Filters for the REST engines.
 
@@ -5908,14 +5924,6 @@ def _query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]:
         return _redis_query(conn, sql, limit, readonly)
     if kind == "sqlite":
         result = _sqlite_query(conn, sql, limit, readonly, token)
-    elif cloud_kinds.handles(kind):
-        columns_meta = _columns(conn, schema, table)
-        dialect = "sqlite" if kind == "dynamodb" else "postgres"
-        result = cloud_kinds.ENGINES[kind]["rows"](
-            conn, schema, table, limit, offset, order_by, direction, filters,
-            where=_where_clause(dialect, filters, columns_meta, conn),
-            columns_meta=columns_meta,
-        )
     elif cloud_kinds.handles(kind):
         _guard_readonly(conn, sql)
         result = cloud_kinds.ENGINES[kind]["query"](conn, sql, limit, readonly)
