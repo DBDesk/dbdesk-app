@@ -704,7 +704,9 @@ function highlightSql(text) {
 function isEqualityType(type) {
   const text = String(type || '').toLowerCase()
   if (!text) return false
-  return /(^|[^a-z])(tinyint|smallint|mediumint|bigint|integer|int|int2|int4|int8|serial|smallserial|bigserial|numeric|decimal|double|float|real|money|number|bool|boolean|bit|date|time|timestamp|datetime)([^a-z]|$)/.test(
+  // Values that compare with an order rather than match as text. `timestamp(tz)?` and `time(tz)?` are
+  // spelled out because Postgres' "timestamptz" would otherwise slip past a plain "timestamp" match.
+  return /(^|[^a-z])(tinyint|smallint|mediumint|bigint|integer|int|int2|int4|int8|serial|smallserial|bigserial|numeric|decimal|double|float|real|money|number|bool|boolean|bit|date|timestamp(tz)?|time(tz)?|datetime2?|smalldatetime|interval)([^a-z]|$)/.test(
     text
   )
 }
@@ -722,7 +724,42 @@ function exportFilter(item) {
   }
 }
 
-const TEXT_OPS = ['contains', 'contains_cs', 'startswith', 'startswith_cs', 'endswith', 'endswith_cs']
+/** Types where "contains" means nothing sensible: numbers, dates, booleans, binaries. */
+const TEXT_TYPE_HINT =
+  /(^|[^a-z])(char|varchar|nvarchar|nchar|text|ntext|tinytext|mediumtext|longtext|clob|citext|string|uuid|ulid|json|jsonb|xml|enum|inet|cidr|macaddr|name|bpchar)([^a-z]|$)/
+
+/**
+ * The operator menu a column can actually answer.
+ *
+ * Offering "contains" on an integer invites a filter that cannot match, and MySQL will happily
+ * compare `id LIKE '%5%'` while Postgres refuses the statement outright — a menu that lies about what
+ * a column supports is worse than a short menu.
+ */
+function filterOperatorOptions(type) {
+  const text = String(type || '').toLowerCase().trim()
+  const compare = [
+    ['eq', '='],
+    ['neq', '\u2260'],
+    ['gt', '>'],
+    ['lt', '<'],
+    ['gte', '\u2265'],
+    ['lte', '\u2264'],
+    ['isnull', 'is null'],
+    ['notnull', 'is not null']
+  ]
+  const textOps = [
+    ['contains', 'contains (ignores case)'],
+    ['contains_cs', 'contains (match case)'],
+    ['startswith', 'starts with (ignores case)'],
+    ['startswith_cs', 'starts with (match case)'],
+    ['endswith', 'ends with (ignores case)'],
+    ['endswith_cs', 'ends with (match case)']
+  ]
+  if (!text) return [...textOps, ...compare] // unknown type: do not take choices away
+  if (isEqualityType(text)) return compare // numbers, dates, booleans, money
+  if (TEXT_TYPE_HINT.test(text)) return [...textOps, ...compare]
+  return [...textOps, ...compare] // arrays, geometry, anything exotic: leave every operator available
+}
 
 function shortenType(type) {
   if (!type) return ''
@@ -7905,12 +7942,11 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       const column = value.replace(/^col:/, '')
       const meta = columnsMeta.find((item) => item.name === column)
       const previous = columnsMeta.find((item) => item.name === filter.column)
-      const textOps = TEXT_OPS
+      // keep the operator if the new column can answer it, otherwise pick the obvious default
+      const allowed = filterOperatorOptions(meta && meta.type).map(([value]) => value)
       let op = filter.op || 'contains'
-      if (isEqualityType(meta && meta.type) && textOps.includes(op)) {
-        op = 'eq'
-      } else if (!isEqualityType(meta && meta.type) && isEqualityType(previous && previous.type) && op === 'eq') {
-        op = 'contains'
+      if (!allowed.includes(op)) {
+        op = allowed.includes('contains') ? 'contains' : 'eq'
       }
       updateFilter(index, {
         mode: 'column',
@@ -9306,25 +9342,11 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                                 updateFilter(index, {
                                                   op: event.target.value
                                                 }),
-                                              children: [
-                                                // Text matching says which way it compares case, because
-                                                // "contains" alone leaves the user guessing — and on MySQL
-                                                // the guess is wrong when the column collates CI.
-                                                ['contains', 'contains (ignores case)'],
-                                                ['contains_cs', 'contains (match case)'],
-                                                ['startswith', 'starts with (ignores case)'],
-                                                ['startswith_cs', 'starts with (match case)'],
-                                                ['endswith', 'ends with (ignores case)'],
-                                                ['endswith_cs', 'ends with (match case)'],
-                                                ['eq', '='],
-                                                ['neq', '≠'],
-                                                ['gt', '>'],
-                                                ['lt', '<'],
-                                                ['gte', '≥'],
-                                                ['lte', '≤'],
-                                                ['isnull', 'is null'],
-                                                ['notnull', 'is not null']
-                                              ].map(([value, label]) =>
+                                              children: filterOperatorOptions(
+                                                (columnsMeta.find(
+                                                  (item) => item.name === filter.column
+                                                ) || {}).type
+                                              ).map(([value, label]) =>
                                                 jsx(
                                                   'option',
                                                   { value, children: label },

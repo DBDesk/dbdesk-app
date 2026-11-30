@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.18
+
+- The operator menu now depends on the column. An integer, a money column, a date or a boolean gets
+  `= ≠ > < ≥ ≤ is null is not null` and no text matching — offering "contains" on an integer invites a
+  filter that Postgres rejects outright and MySQL silently matches nothing. Text columns, and any type
+  we do not recognise, keep every operator rather than quietly losing choices.
+- Changing the column of a filter drops an operator the new column cannot answer, instead of leaving a
+  "contains" attached to an integer.
+- `timestamptz` / `timetz` are recognised as temporal — the old pattern matched `timestamp` only when a
+  non-letter followed, so Postgres' shorthand slipped through.
+
 ## 0.8.17
 
 - The filter menu now says which way each text comparison goes: **contains / starts with / ends with**,
