@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.15
+
+- Tabs belong to a database, not to the window. Open a table in one connection, switch to another and
+  come back — the tab is still there, with its filters, sort and page, and the grid reopens on it.
+  The same holds for databases inside one connection, and the workspace survives closing the app
+  (the list is kept in localStorage; query results are not, they are re-run).
+- Dropping a table now closes only that table's tabs instead of every tab in the window.
+
 ## 0.8.14
 
 - A wait now looks like a wait. Loading rows, running a query and loading a schema all show the same

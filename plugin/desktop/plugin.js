@@ -58,6 +58,40 @@ function newTabKey() {
   return chord('T')
 }
 
+// Tabs belong to a place in the tree — a connection *and* a database — not to the window as a whole.
+// A component-scoped map was not enough: "All connections" unmounts the app, so the tabs of a
+// connection died with it and coming back to a database looked like a fresh start. This store lives in
+// localStorage, which also means the tabs survive closing the app.
+const TABS_KEY = 'dbdesk.tabs.v1'
+const TABS_KEEP = 12 // tabs per connection+database; more than this is a browser, not a workspace
+
+function readTabStore() {
+  try {
+    const raw = localStorage.getItem(TABS_KEY)
+    const parsed = raw ? JSON.parse(raw) : {}
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeTabStore(store) {
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify(store))
+  } catch {
+    /* private mode, or the quota is full: the tabs still work for this session */
+  }
+}
+
+const tabScopeKey = (connectionId, database) => `${connectionId}\u0000${database || ''}`
+
+/** Query results are big and can be re-run; the SQL text is what the user would hate to lose. */
+function tabForStorage(tab) {
+  if (tab.type !== 'sql') return tab
+  const { query, ...rest } = tab
+  return { ...rest, query: null }
+}
+
 let rest = null
 
 // Was the app waiting on something? Answered by a counter around every request to the sidecar, not by
@@ -7137,20 +7171,39 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     })
   }
 
+  // Keep the store warm: tabs, the active one, and the view state behind it. Debounced, because filters
+  // and paging touch these on every keystroke-sized change.
+  useEffect(() => {
+    if (!activeId) return undefined
+    const timer = setTimeout(rememberTabs, 250)
+    return () => clearTimeout(timer)
+  }, [tabs, activeTabId, activeId, activeDb, filters, order, limit, offset, hiddenColumns])
+
+  // The one place a scope gets restored, so a click that only changes activeId cannot forget to do it.
+  const restoredScope = useRef('')
+  useEffect(() => {
+    if (!activeId) return
+    const key = scopeFor(activeId, activeDb)
+    if (restoredScope.current === key) return
+    restoredScope.current = key
+    const saved = recallTabs(activeId, activeDb)
+    if (saved) reopenRemembered(saved)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId, activeDb])
+
   const pickTable = (schema, table) => {
     openTab(schema, table)
   }
 
   const pickDb = (database) => {
     setTreeOpen(false)
+    rememberTabs()
     const next = { ...dbMap, [activeId]: database }
     setDbMap(next)
     writeDbMap(next)
     setSelected(null)
     setData(null)
     setDdl('')
-    setTabs([])
-    setActiveTabId(null)
     setTreeVersion((v) => v + 1)
   }
 
@@ -8160,11 +8213,29 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
         table,
         done: 'Table dropped',
         after: async () => {
+          const gone = tabs.filter(
+            (tab) => tab.type === 'table' && tab.schema === schema && tab.table === table
+          )
+          if (gone.length) {
+            const remaining = tabs.filter((tab) => !gone.includes(tab))
+            const wasActive = gone.some((tab) => tab.id === activeTabId)
+            setTabs(remaining)
+            if (wasActive) {
+              const fallback = remaining[remaining.length - 1] || null
+              setActiveTabId(fallback ? fallback.id : null)
+              if (fallback && fallback.type === 'table') {
+                setSelected({ schema: fallback.schema, table: fallback.table })
+                applyViewState(fallback.state)
+              } else {
+                setSelected(null)
+                setData(null)
+                setDdl('')
+              }
+            }
+          }
           if (selected && selected.schema === schema && selected.table === table) {
             setSelected(null)
             setData(null)
-            setTabs([])
-            setActiveTabId(null)
             setDdl('')
           }
           setTreeVersion((value) => value + 1)
@@ -8183,22 +8254,80 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     }
   }
 
+  // Tabs belong to a place in the tree — a connection *and* a database — not to the window as a whole.
+  // Switching away and back used to empty them, which quietly threw away whatever the user had open.
+  // A scope key keeps each place's tabs, their active tab, and the view state (filters, sort, page) that
+  // tab was showing, so returning to it feels like never having left.
+  const scopeFor = (connectionId, database) => tabScopeKey(connectionId, database)
+
+  const rememberTabs = () => {
+    if (!activeId) return
+    const snapshot = tabs.map((tab) => {
+      const stored = tabForStorage(tab)
+      if (tab.id !== activeTabId) return stored
+      if (tab.type === 'sql') return { ...stored, sql, query: null }
+      return { ...stored, state: currentViewState() }
+    })
+    const store = readTabStore()
+    store[scopeFor(activeId, activeDb)] = {
+      tabs: snapshot.slice(-TABS_KEEP),
+      activeTabId,
+      savedAt: Date.now()
+    }
+    writeTabStore(store)
+  }
+
+  const recallTabs = (connectionId, database) => {
+    const saved = readTabStore()[scopeFor(connectionId, database)]
+    setTabs(saved ? saved.tabs : [])
+    setActiveTabId(saved ? saved.activeTabId : null)
+    return saved || null
+  }
+
+  // Re-open whatever was in front when the user left: the grid, the filters and the SQL come back too,
+  // not just the tab strip.
+  const reopenRemembered = (saved) => {
+    const tab = saved && saved.tabs.find((entry) => entry.id === saved.activeTabId)
+    if (!tab) return
+    if (tab.type === 'sql') {
+      setSelected(null)
+      setSql(tab.sql || '')
+      setQuery(tab.query || null)
+      setTab('sql')
+      return
+    }
+    setSelected({ schema: tab.schema, table: tab.table })
+    applyViewState(tab.state)
+    setTab('data')
+  }
+
+  const forgetTabs = (connectionId) => {
+    const store = readTabStore()
+    for (const key of Object.keys(store)) {
+      if (key.startsWith(`${connectionId}\u0000`)) delete store[key]
+    }
+    writeTabStore(store)
+  }
+
   const switchConnection = (id) => {
+    rememberTabs()
     setActiveId(id)
     setSelected(null)
     setData(null)
     setEditor(null)
     setInsertOpen(false)
     setTreeOpen(false)
-    setTabs([])
-    setActiveTabId(null)
     setSelection(null)
+    // The restore itself happens in the scope effect below, so every path that changes the scope
+    // (this one, pickDb, and a fresh mount from the connections list) behaves the same way.
   }
 
   const removeOpenConnection = (id) => {
     const remaining = openIds.filter((value) => value !== id)
     setOpenIds(remaining)
     persistOpenIds(remaining)
+    if (id === activeId) rememberTabs() // keep the tabs of the one we are leaving, if any other remains
+    forgetTabs(id)
     if (id === activeId) {
       if (remaining.length) switchConnection(remaining[0])
       else onHome()
@@ -8206,6 +8335,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   }
 
   const closeOtherConnections = (id) => {
+    for (const other of openIds) if (other !== id) forgetTabs(other)
     setOpenIds([id])
     persistOpenIds([id])
     if (id !== activeId) switchConnection(id)
