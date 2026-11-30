@@ -157,7 +157,10 @@ function csrfToken() {
 
 export async function rest(path, opts = {}) {
   const method = (opts.method || 'GET').toUpperCase()
-  const init = { method, headers: {} }
+  // signal + extra headers exist so a request can be aborted and named for /cancel; without them the
+  // window would have to sit out a slow query with no way to stop it.
+  const init = { method, headers: { ...(opts.headers || {}) } }
+  if (opts.signal) init.signal = opts.signal
   if (method !== 'GET' && method !== 'HEAD') {
     const token = csrfToken()
     if (token) init.headers['X-DBDesk-CSRF'] = token

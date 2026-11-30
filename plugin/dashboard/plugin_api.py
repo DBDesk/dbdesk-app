@@ -37,6 +37,8 @@ import shutil
 import socket
 import sqlite3
 
+import cancellation
+import anyio
 import duckdb_kind
 import rest_kinds
 import oracle_kind
@@ -1416,6 +1418,12 @@ def _pool_get(key: str, factory) -> dict[str, Any]:
     return entry
 
 
+def _pool_forget(key: str) -> None:
+    """Drop a pooled entry so the next query opens a fresh connection."""
+    with _POOLS_GUARD:
+        _POOLS.pop(key, None)
+
+
 atexit.register(_close_pools)
 
 
@@ -1581,6 +1589,10 @@ def _pg_native_exec(
     columns: list[dict[str, Any]] = []
     rows: list[list[Any]] = []
     with entry["lock"]:
+        if token:
+            # pymysql has no cancel: closing the socket is the only way out, and it drops the pooled
+            # connection so the next query reconnects instead of inheriting a broken one.
+            cancellation.start(token, "mysql-socket", lambda: _my_drop_pooled(key, entry))
         try:
             with entry["conn"].cursor() as cur:
                 cur.execute(sql, params)
@@ -1650,6 +1662,17 @@ def _my_open_native(conn: dict[str, Any]):
     return db
 
 
+def _my_drop_pooled(key: str, entry: dict[str, Any]) -> None:
+    """Abandon a pooled MySQL connection: close the socket, then make sure it is not reused."""
+    try:
+        entry["conn"].close()
+    finally:
+        try:
+            _pool_forget(key)
+        except Exception:
+            pass
+
+
 def _my_native_exec(
     conn: dict[str, Any],
     sql: str,
@@ -1657,6 +1680,7 @@ def _my_native_exec(
     *,
     readonly: bool = True,
     limit: int = 0,
+    token: str = "",
 ) -> tuple[list[dict[str, Any]], list[list[Any]]]:
     key = _pool_key(conn, "my")
     entry = _pool_get(key, lambda: _my_open_native(conn))
@@ -1704,7 +1728,53 @@ def _pg_env(conn: dict[str, Any], readonly: bool) -> dict[str, str]:
     }
 
 
-def _pg_run(conn: dict[str, Any], script: str, *, readonly: bool = True, timeout: int = QUERY_TIMEOUT) -> str:
+def _run_cli(
+    cmd: list[str],
+    *,
+    input_text: str | None,
+    env: dict[str, str],
+    timeout: int,
+    token: str = "",
+    label: str = "client",
+    what: str = "query",
+) -> str:
+    """Run a database client so that it can actually be stopped.
+
+    subprocess.run() is simpler, but by the time it returns the handle we would need in order to stop
+    the query is gone. Popen keeps the pid: the /cancel endpoint terminates it, the server sees the
+    client disappear and aborts the statement.
+    """
+    try:
+        proc = subprocess.Popen(  # codeql[py/command-line-injection] argv is validated by _cli_arg()
+            cmd,
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+    except OSError as exc:
+        raise HTTPException(500, f"could not run {label}: {exc}") from exc
+    if token:
+        cancellation.start(token, label, proc.terminate)
+    try:
+        out, err = proc.communicate(input_text, timeout=timeout + 5)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        proc.communicate()
+        raise HTTPException(408, f"{what} timed out after {timeout}s") from exc
+    if proc.returncode not in (0, None) and proc.returncode < 0:
+        # terminated by /cancel: SIGTERM shows up as a negative return code
+        raise HTTPException(499, "cancelled")
+    if proc.returncode != 0:
+        raise HTTPException(400, _clean_error(err or out))
+    return out
+
+
+def _pg_run(
+    conn: dict[str, Any], script: str, *, readonly: bool = True,
+    timeout: int = QUERY_TIMEOUT, token: str = "",
+) -> str:
     kind = _kind(conn)
     cmd = [
         PSQL, "-X", "-q", "--csv", "-P", f"null={NULL_SENTINEL}", "-v", "ON_ERROR_STOP=1",
@@ -1713,18 +1783,14 @@ def _pg_run(conn: dict[str, Any], script: str, *, readonly: bool = True, timeout
         "-U", _cli_arg("User", conn.get("user") or "postgres"),
         "-d", _cli_arg("Database", conn.get("dbname") or "postgres"),
     ]
-    try:
-        proc = subprocess.run(  # codeql[py/command-line-injection]  argv values are checked by _cli_arg()
-            cmd, input=script, text=True, capture_output=True,
-            env=_pg_env(conn, readonly), timeout=timeout + 5,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(408, f"query timed out after {timeout}s") from exc
-    except OSError as exc:
-        raise HTTPException(500, f"could not run psql: {exc}") from exc
-    if proc.returncode != 0:
-        raise HTTPException(400, _clean_error(proc.stderr or proc.stdout))
-    return proc.stdout
+    return _run_cli(
+        cmd,
+        input_text=script,
+        env=_pg_env(conn, readonly),
+        timeout=timeout,
+        token=token,
+        label="psql",
+    )
 
 
 def _pg_raw(conn: dict[str, Any], script: str) -> str:
@@ -2027,7 +2093,7 @@ def _pg_rows(conn, schema, table, limit, offset, order_by, direction, filters=No
     }
 
 
-def _pg_query(conn, sql, limit, readonly) -> dict[str, Any]:
+def _pg_query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]:
     is_read = bool(READ_SQL.match(sql))
     started = time.monotonic()
     if psycopg is not None:
@@ -2087,7 +2153,10 @@ def _my_env(conn: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _my_exec(conn: dict[str, Any], sql: str, *, init: str | None = None, timeout: int = QUERY_TIMEOUT) -> str:
+def _my_exec(
+    conn: dict[str, Any], sql: str, *, init: str | None = None,
+    timeout: int = QUERY_TIMEOUT, token: str = "",
+) -> str:
     kind = _kind(conn)
     cmd = [
         MYSQL, "--batch", "--connect-timeout=8",
@@ -2099,17 +2168,9 @@ def _my_exec(conn: dict[str, Any], sql: str, *, init: str | None = None, timeout
     if init:
         cmd += ["--init-command", init]
     cmd += ["-e", sql]
-    try:
-        proc = subprocess.run(
-            cmd, text=True, capture_output=True, env=_my_env(conn), timeout=timeout + 5,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(408, f"query timed out after {timeout}s") from exc
-    except OSError as exc:
-        raise HTTPException(500, f"could not run mysql: {exc}") from exc
-    if proc.returncode != 0:
-        raise HTTPException(400, _clean_error(proc.stderr or proc.stdout))
-    return proc.stdout
+    return _run_cli(
+        cmd, input_text=None, env=_my_env(conn), timeout=timeout, token=token, label="mysql",
+    )
 
 
 def _my_flavor(conn: dict[str, Any]) -> str:
@@ -2158,9 +2219,12 @@ def _parse_my(out: str) -> tuple[list[dict[str, str]], list[list[Any]]]:
     return [{"name": name, "type": ""} for name in header], rows
 
 
-def _my_run(conn: dict[str, Any], sql: str, *, readonly: bool, timeout: int = QUERY_TIMEOUT) -> str:
+def _my_run(
+    conn: dict[str, Any], sql: str, *, readonly: bool,
+    timeout: int = QUERY_TIMEOUT, token: str = "",
+) -> str:
     init = _my_readonly_init(conn) if readonly else None
-    return _my_exec(conn, sql, init=init, timeout=timeout)
+    return _my_exec(conn, sql, init=init, timeout=timeout, token=token)
 
 
 def _my_test(conn: dict[str, Any]) -> dict[str, Any]:
@@ -2269,13 +2333,13 @@ def _my_rows(conn, schema, table, limit, offset, order_by, direction, columns_me
     }
 
 
-def _my_query(conn, sql, limit, readonly) -> dict[str, Any]:
+def _my_query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]:
     _guard_readonly(conn, sql)
     is_read = bool(READ_SQL.match(sql))
     started = time.monotonic()
     if pymysql is not None:
         columns, rows = _my_native_exec(
-            conn, sql, readonly=readonly, limit=limit if is_read else 0
+            conn, sql, readonly=readonly, limit=limit if is_read else 0, token=token
         )
         return {
             "columns": columns, "rows": rows[:limit], "truncated": len(rows) > limit,
@@ -2286,10 +2350,10 @@ def _my_query(conn, sql, limit, readonly) -> dict[str, Any]:
     if is_read:
         wrapped = f"SELECT * FROM (\n{sql}\n) AS dbdesk_q LIMIT {limit + 1}"
         try:
-            out = _my_run(conn, wrapped, readonly=readonly)
+            out = _my_run(conn, wrapped, readonly=readonly, token=token)
             columns, rows = _parse_my(out)
         except HTTPException:
-            out = _my_run(conn, sql, readonly=readonly)
+            out = _my_run(conn, sql, readonly=readonly, token=token)
             columns, rows = _parse_my(out)
         return {
             "columns": columns, "rows": rows[:limit], "truncated": len(rows) > limit,
@@ -3059,7 +3123,7 @@ def _sqlite_columns(conn: dict[str, Any], schema: str, table: str) -> list[dict[
 
 
 def _sqlite_rows(
-    conn, schema, table, limit, offset, order_by, direction, filters=None
+    conn, schema, table, limit, offset, order_by, direction, filters=None, token: str = ""
 ) -> dict[str, Any]:
     columns_meta = _columns(conn, schema, table)
     meta = {column["name"]: column.get("type", "") for column in columns_meta}
@@ -3072,11 +3136,15 @@ def _sqlite_rows(
     sql += f" LIMIT {limit + 1} OFFSET {offset}"
     started = time.monotonic()
     db = _sqlite_open(conn, readonly=True)
+    if token:
+        cancellation.start(token, "sqlite", db.interrupt)
     try:
         cursor = db.execute(sql)
         names = [column[0] for column in cursor.description or []]
         rows = [[_sqlite_cell(value) for value in row] for row in cursor.fetchmany(limit + 1)]
     except sqlite3.Error as exc:
+        if "interrupt" in str(exc).lower():
+            raise HTTPException(499, "cancelled") from exc
         raise HTTPException(400, f"SQLite: {exc}") from exc
     finally:
         db.close()
@@ -3088,11 +3156,15 @@ def _sqlite_rows(
     }
 
 
-def _sqlite_query(conn, sql, limit, readonly) -> dict[str, Any]:
+def _sqlite_query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]:
     _guard_readonly(conn, sql)
     is_read = bool(READ_SQL.match(sql))
     started = time.monotonic()
     db = _sqlite_open(conn, readonly=readonly)
+    # sqlite3.Connection.interrupt() is the documented way to stop a statement from another thread;
+    # it is safe to register here because this whole function runs in a worker thread.
+    if token:
+        cancellation.start(token, "sqlite", db.interrupt)
     try:
         cursor = db.execute(sql)
         if cursor.description:
@@ -3103,6 +3175,8 @@ def _sqlite_query(conn, sql, limit, readonly) -> dict[str, Any]:
         if not is_read:
             db.commit()
     except sqlite3.Error as exc:
+        if "interrupt" in str(exc).lower():
+            raise HTTPException(499, "cancelled") from exc
         raise HTTPException(400, f"SQLite: {exc}") from exc
     finally:
         db.close()
@@ -5691,14 +5765,18 @@ def _columns(conn: dict[str, Any], schema: str, table: str) -> list[dict[str, An
         return result
 
 
-def _rows(conn, schema, table, limit, offset, order_by, direction, filters=None) -> dict[str, Any]:
+def _rows(
+    conn, schema, table, limit, offset, order_by, direction, filters=None, token: str = ""
+) -> dict[str, Any]:
     kind = _kind(conn)
     if kind == "mcp":
         return _mcp_rows(conn, schema, table, limit, offset, order_by, direction, filters)
     if kind == "http":
         return _http_rows(conn, schema, table, limit, offset, order_by, direction, filters)
     if kind == "sqlite":
-        result = _sqlite_rows(conn, schema, table, limit, offset, order_by, direction, filters)
+        result = _sqlite_rows(
+            conn, schema, table, limit, offset, order_by, direction, filters, token
+        )
     elif rest_kinds.handles(kind):
         columns_meta = _columns(conn, schema, table)
         result = rest_kinds.ENGINES[kind]["rows"](
@@ -5751,7 +5829,7 @@ def _rows(conn, schema, table, limit, offset, order_by, direction, filters=None)
     return _apply_row_settings(conn, result)
 
 
-def _query(conn, sql, limit, readonly) -> dict[str, Any]:
+def _query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]:
     kind = _kind(conn)
     if kind == "mcp":
         _guard_readonly(conn, sql)
@@ -5762,7 +5840,7 @@ def _query(conn, sql, limit, readonly) -> dict[str, Any]:
     if kind == "redis":
         return _redis_query(conn, sql, limit, readonly)
     if kind == "sqlite":
-        result = _sqlite_query(conn, sql, limit, readonly)
+        result = _sqlite_query(conn, sql, limit, readonly, token)
     elif cloud_kinds.handles(kind):
         columns_meta = _columns(conn, schema, table)
         dialect = "sqlite" if kind == "dynamodb" else "postgres"
@@ -5784,7 +5862,7 @@ def _query(conn, sql, limit, readonly) -> dict[str, Any]:
     elif rest_kinds.handles(kind):
         result = rest_kinds.ENGINES[kind]["query"](conn, sql, limit, readonly)
     elif kind in MY_KINDS:
-        result = _my_query(conn, sql, limit, readonly)
+        result = _my_query(conn, sql, limit, readonly, token)
     elif kind == "sqlserver":
         result = _ms_query(conn, sql, limit, readonly)
     elif kind == "clickhouse":
@@ -5793,7 +5871,7 @@ def _query(conn, sql, limit, readonly) -> dict[str, Any]:
         result = _mongo_query(conn, sql, limit, readonly)
     else:
         _guard_readonly(conn, sql)
-        result = _pg_query(conn, sql, limit, readonly)
+        result = _pg_query(conn, sql, limit, readonly, token)
     return _apply_row_settings(conn, result)
 
 
@@ -8027,6 +8105,7 @@ async def table_sql(body: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/table/rows")
 async def table_rows(body: dict[str, Any]) -> dict[str, Any]:
+    token = _cancel_token(body)
     conn = _with_db(_connect(str(body.get("connection_id") or "")), body.get("database"))
     schema = str(body.get("schema") or "")
     table = str(body.get("table") or "")
@@ -8036,7 +8115,13 @@ async def table_rows(body: dict[str, Any]) -> dict[str, Any]:
     offset = max(0, int(body.get("offset") or 0))
     order_by = str(body.get("order_by") or "").strip()
     direction = "DESC" if str(body.get("order_dir") or "").lower() == "desc" else "ASC"
-    return _rows(conn, schema, table, limit, offset, order_by, direction, body.get("filters"))
+    try:
+        return await _off_loop(
+            _rows, conn, schema, table, limit, offset, order_by, direction,
+            body.get("filters") or [], token,
+        )
+    finally:
+        cancellation.finish(token)
 
 
 # --------------------------------------------------------------------------- #
@@ -8044,8 +8129,34 @@ async def table_rows(body: dict[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+def _cancel_token(body: dict[str, Any]) -> str:
+    """The frontend names each request so it can stop it; no token simply means "not stoppable".
+
+    It travels in the body (not a header) because the CLI and the MCP gateway call these route functions
+    directly, and a FastAPI `Request` parameter would not exist for them.
+    """
+    token = str(body.get("cancel_token") or "")
+    return token if re.fullmatch(r"[A-Za-z0-9_-]{8,64}", token) else ""
+
+
+async def _off_loop(fn, *args, **kwargs):
+    """Run blocking engine work in a worker thread.
+
+    This is the part that made a "stuck" query feel fatal: the routes are async but the engine calls
+    are blocking, so one unindexed filter froze the event loop and the window could not even ask the
+    server a question. Off the loop, /heartbeat, /cancel and everything else keep answering.
+    """
+    return await anyio.to_thread.run_sync(lambda: fn(*args, **kwargs))
+
+
+@router.post("/cancel/{token}")
+async def cancel_request(token: str) -> dict[str, Any]:
+    return cancellation.cancel(token)
+
+
 @router.post("/query")
 async def run_query(body: dict[str, Any]) -> dict[str, Any]:
+    token = _cancel_token(body)
     conn = _with_db(_connect(str(body.get("connection_id") or "")), body.get("database"))
     sql = _check_sql(str(body.get("sql") or ""))
     limit = max(1, min(int(body.get("limit") or 200), MAX_ROWS))
@@ -8057,7 +8168,7 @@ async def run_query(body: dict[str, Any]) -> dict[str, Any]:
             _require_approval(conn, body, "redis", sql)
             _audit(conn, "redis", sql, ok=True)
     try:
-        result = _query(conn, sql, limit, readonly)
+        result = await _off_loop(_query, conn, sql, limit, readonly, token)
     except HTTPException as exc:
         try:
             _record_history(conn, sql, error=str(exc.detail))

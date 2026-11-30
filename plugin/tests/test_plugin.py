@@ -1133,8 +1133,8 @@ class TestEndpoints(Base):
         conn = self.conn(readonly=True)
         calls = {}
 
-        def fake_query(conn_arg, sql, limit, readonly):
-            calls.update(sql=sql, limit=limit, readonly=readonly)
+        def fake_query(conn_arg, sql, limit, readonly, token=""):
+            calls.update(sql=sql, limit=limit, readonly=readonly, token=token)
             return {"columns": [], "rows": [], "truncated": False, "duration_ms": 1}
 
         with mock.patch.object(api, "_connect", lambda cid: dict(conn)):

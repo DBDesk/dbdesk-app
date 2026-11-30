@@ -103,7 +103,7 @@ let rest = null
 // the requests increment.
 const busy =
   globalThis.__dbdeskBusyStore ||
-  (globalThis.__dbdeskBusyStore = { count: 0, label: '', showTimer: 0 })
+  (globalThis.__dbdeskBusyStore = { count: 0, label: '', showTimer: 0, stopTimer: 0, running: new Map() })
 
 function busyHint(label) {
   busy.label = label
@@ -157,6 +157,31 @@ function paintBusy() {
   const label = el.querySelector('.dbd-busy-label')
   const next = busy.label || 'Working\u2026'
   if (label.textContent !== next) label.textContent = next
+
+  // A stop button appears only after a wait has gone on long enough to feel stuck, because stopping a
+  // query you were happy to wait 400 ms for is not a thing anyone wants to do.
+  const stop = el.querySelector('.dbd-busy-stop')
+  const wantStop = Date.now() - busy.startedAt > 1200
+  if (wantStop && !stop) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'dbd-busy-stop'
+    button.textContent = 'Stop'
+    button.style.cssText =
+      'pointer-events:auto;margin-left:6px;padding:1px 9px;border:1px solid var(--ui-stroke-secondary,#d4d4d8);' +
+      'border-radius:6px;background:var(--ui-bg-tertiary, rgba(0,0,0,0.06));color:inherit;font:inherit;' +
+      'font-weight:600;cursor:pointer'
+    button.addEventListener('click', () => {
+      const n = busyStop()
+      if (n && typeof busy.notify === 'function') busy.notify({ kind: 'info', message: 'Stopping…' })
+    })
+    el.style.pointerEvents = 'auto'
+    el.append(button)
+  } else if (!wantStop && stop) {
+    stop.remove()
+    el.style.pointerEvents = 'none'
+  }
+
   // A 20 ms call should not flash a spinner: the pill only joins the page after a real beat.
   if (!el.isConnected) {
     clearTimeout(busy.showTimer)
@@ -169,30 +194,82 @@ function paintBusy() {
 function busyShift(delta) {
   busy.count += delta
   if (busy.count < 0) busy.count = 0
+  if (delta > 0 && busy.count === 1) busy.startedAt = Date.now()
   if (busy.count === 0) {
     busy.label = ''
     clearTimeout(busy.showTimer)
+    clearInterval(busy.stopTimer)
+  } else {
+    clearInterval(busy.stopTimer)
+    busy.stopTimer = setInterval(paintBusy, 500)
   }
   paintBusy()
 }
 
-const call = (path, opts) => {
+const call = (path, opts = {}) => {
+  // Name the request so the server can stop it, and hold an AbortController so the window can stop
+  // waiting even if the server cannot stop working (pure-Python drivers can only be abandoned).
+  const token = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const controller = new AbortController()
+  const entry = { token, controller, path, startedAt: Date.now() }
+  busy.running.set(token, entry)
   busyShift(1)
+
+  const settle = () => {
+    busy.running.delete(token)
+    busyShift(-1)
+  }
+
   let pending
   try {
-    pending = rest(path, opts)
+    const body =
+      opts.body && typeof opts.body === 'object' ? { ...opts.body, cancel_token: token } : opts.body
+    pending = rest(path, { ...opts, body, signal: controller.signal })
   } catch (error) {
-    busyShift(-1)
+    settle()
     throw error
   }
-  const settle = () => busyShift(-1)
-  if (pending && typeof pending.finally === 'function') pending.finally(settle)
-  else settle()
-  return pending
+  if (!pending || typeof pending.then !== 'function') {
+    settle()
+    return pending
+  }
+  return pending.then(
+    (value) => {
+      settle()
+      return value
+    },
+    (error) => {
+      settle()
+      if (error && (error.name === 'AbortError' || error.status === 499)) {
+        const cancelled = new Error('cancelled')
+        cancelled.cancelled = true
+        throw cancelled
+      }
+      throw error
+    }
+  )
 }
 
-/** REST failures arrive as `400: {"detail": "..."}`; show the detail alone. */
+/** Ask the server to stop every request in flight, and stop waiting for them. */
+function busyStop() {
+  const entries = [...busy.running.values()]
+  for (const entry of entries) {
+    try {
+      fetch(`/api/cancel/${entry.token}`, { method: 'POST' }).catch(() => {})
+    } catch {
+      /* the server may already be gone */
+    }
+    try {
+      entry.controller.abort()
+    } catch {
+      /* already settled */
+    }
+  }
+  return entries.length
+}
+
 function errText(error) {
+  if (error && (error.cancelled || /^cancelled$/i.test(String(error.message || '')))) return 'Cancelled'
   const raw = error && error.message ? error.message : String(error)
   const match = raw.match(/\{[\s\S]*\}/)
   if (match) {
@@ -11443,6 +11520,8 @@ export default {
   name: 'DB Desk',
   register(ctx) {
     rest = ctx.rest
+    // The badge lives outside React, so it cannot reach props: keep the one host call it needs.
+    if (typeof ctx.notify === 'function') busy.notify = ctx.notify
     if (!styleEl) {
       styleEl = document.createElement('style')
       styleEl.setAttribute('data-dbdesk', '')

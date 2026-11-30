@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.16
+
+- **Stop** in the wait pill: after a second or so, a query or a table load can be stopped instead of
+  waited out. The window abandons the request immediately and tells the server to end the work.
+- A slow query no longer freezes the server. The routes were `async` but the engines are blocking, so
+  one unindexed filter stopped everything — including the button that would have cancelled it. Engine
+  calls now run in a worker thread, and `/api/cancel/{token}` answers in milliseconds while a query
+  runs (measured: 25 ms during a 30M-row scan).
+- What Stop can honestly promise: SQLite and the `psql`/`mysql` clients stop at once (measured: a
+  cancelled SQLite query returned HTTP 499 "cancelled" in 2.07 s instead of running to completion);
+  the pure-Python drivers close their socket, which ends the wait and drops the pooled connection so
+  the next query reconnects cleanly.
+
 ## 0.8.15
 
 - Tabs belong to a database, not to the window. Open a table in one connection, switch to another and

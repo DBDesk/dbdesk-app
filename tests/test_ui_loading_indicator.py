@@ -23,10 +23,13 @@ def between(start_marker: str, end_marker: str) -> str:
 class LoadingIndicatorTest(unittest.TestCase):
     def test_every_request_is_counted(self):
         """The counter must wrap the one network helper, not a list of remembered call sites."""
-        body = between("const call = (path, opts) => {", "function errText(error) {")
+        body = between("const call = (path, opts = {}) => {", "/** Ask the server to stop")
         self.assertIn("busyShift(1)", body)
         self.assertIn("busyShift(-1)", body)
-        self.assertIn(".finally", body, "the decrement must run on both resolution and rejection")
+        # .finally() would leave a rejected promise unhandled if the caller does not catch; an explicit
+        # two-argument .then() settles once either way, which is what the counter needs.
+        self.assertIn("settle()", body)
+        self.assertGreaterEqual(body.count("settle()"), 3, "increment/decrement must pair on every path")
 
     def test_the_counter_is_shared_not_per_chunk(self):
         """Two copies of this module once meant the badge watched a different number."""
@@ -52,6 +55,12 @@ class LoadingIndicatorTest(unittest.TestCase):
         for label in ("Loading rows", "Loading more rows", "Running query", "Loading schema"):
             self.assertIn(label, PLUGIN)
         self.assertGreaterEqual(PLUGIN.count("busyHint("), 4)
+
+    def test_a_long_wait_offers_a_stop_that_reaches_the_server(self):
+        self.assertIn("dbd-busy-stop", PLUGIN)
+        self.assertIn("/api/cancel/", PLUGIN)
+        self.assertIn("entry.controller.abort()", PLUGIN, "waiting must end even if the server cannot stop")
+        self.assertIn("cancel_token", PLUGIN, "the server needs the name of the request to stop it")
 
     def test_the_newest_request_wins(self):
         """A stale response must not overwrite newer rows, nor lower the flag of a running load."""
