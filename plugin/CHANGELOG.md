@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.23
+
+- Column headers can be dragged left and right, Excel-style: the dragged header dims, the one it will land
+  on shows a caret, and the order sticks to the tab — switching tables, switching connections or
+  restarting the app brings it back.
+- The same move from the keyboard: focus a header and press Alt+← / Alt+→. Focus stays on the column you
+  moved, so a column can be walked across the grid without touching the mouse. Also listed in the
+  shortcut sheet.
+- The resize handle is untouched — dragging it still resizes, and cannot start a reorder.
 ## 0.8.22
 
 - Zoom, the last connection and the open tabs are remembered across restarts. They were kept in

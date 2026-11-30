@@ -1189,6 +1189,7 @@ function Grid({
   onFollowFk,
   onLongPress,
   hiddenColumns,
+  onReorderColumn,
   selectable,
   selectedRows,
   onToggleRow,
@@ -1203,10 +1204,28 @@ function Grid({
   const [scrollTop, setScrollTop] = useState(0)
   const [viewport, setViewport] = useState(600)
   const [colWidths, setColWidths] = useState({})
+  const [draggingColumn, setDraggingColumn] = useState('')
+  const [dropColumn, setDropColumn] = useState('')
   const colSignature = (columns || []).map((column) => column.name).join('\u0001')
   useEffect(() => {
     setColWidths({})
   }, [colSignature])
+  const visibleColumnNames = (columns || [])
+    .filter((column) => !hiddenSet.has(column.name))
+    .map((column) => column.name)
+  const moveColumn = (name, delta) => {
+    if (!onReorderColumn) return
+    const at = visibleColumnNames.indexOf(name)
+    const to = at + delta
+    if (at < 0 || to < 0 || to >= visibleColumnNames.length) return
+    onReorderColumn(name, visibleColumnNames[to])
+    // the row is re-rendered in the new order, which replaces the node and drops focus — put it back
+    // on the same header, otherwise a second Alt+arrow goes nowhere.
+    requestAnimationFrame(() => {
+      const moved = document.querySelector(`table thead th[data-col="${CSS.escape(name)}"]`)
+      if (moved && moved.focus) moved.focus()
+    })
+  }
   const startColResize = (event, name) => {
     event.preventDefault()
     event.stopPropagation()
@@ -1378,15 +1397,68 @@ function Grid({
                     : jsx(
                     'th',
                     {
-                      className: cn(TH, onSort && 'cursor-pointer select-none hover:text-(--ui-text-primary)'),
-                      style: colWidths[col.name]
-                        ? {
-                            width: colWidths[col.name],
-                            minWidth: colWidths[col.name],
-                            maxWidth: colWidths[col.name]
+                      // Excel's gesture: drag the header itself. HTML5 drag events keep this cheap — no
+                      // pointer maths, and the drop target is simply the header you released over.
+                      draggable: Boolean(onReorderColumn),
+                      onDragStart: onReorderColumn
+                        ? (event) => {
+                            event.dataTransfer.effectAllowed = 'move'
+                            event.dataTransfer.setData('text/plain', col.name)
+                            setDraggingColumn(col.name)
                           }
                         : undefined,
-                      title: `${col.name} · ${col.type || 'unknown type'}`,
+                      onDragEnd: onReorderColumn ? () => setDraggingColumn('') : undefined,
+                      onDragOver: onReorderColumn
+                        ? (event) => {
+                            const types = Array.from(event.dataTransfer.types || [])
+                            const carrying = draggingColumn || (types.includes('text/plain') ? 'text/plain' : '')
+                            if (!carrying) return
+                            if (draggingColumn && draggingColumn === col.name) return
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = 'move'
+                            setDropColumn(col.name)
+                          }
+                        : undefined,
+                      onDragLeave: onReorderColumn ? () => setDropColumn('') : undefined,
+                      onDrop: onReorderColumn
+                        ? (event) => {
+                            event.preventDefault()
+                            const from = event.dataTransfer.getData('text/plain') || draggingColumn
+                            setDropColumn('')
+                            setDraggingColumn('')
+                            if (from && from !== col.name) onReorderColumn(from, col.name)
+                          }
+                        : undefined,
+                      'data-col': col.name,
+                      className: cn(
+                        TH,
+                        onSort && 'cursor-pointer select-none hover:text-(--ui-text-primary)',
+                        onReorderColumn && 'cursor-grab active:cursor-grabbing',
+                        draggingColumn === col.name && 'opacity-40',
+                        dropColumn === col.name && 'border-l-2 border-l-primary'
+                      ),
+                      style: (() => {
+                        const width = colWidths[col.name]
+                        const base = width ? { width, minWidth: width, maxWidth: width } : {}
+                        if (dropColumn === col.name) {
+                          // inset shadow, not border-left: on a collapsed table a left border is swallowed
+                          return { ...base, boxShadow: 'inset 2px 0 0 0 var(--primary, #3b82f6)' }
+                        }
+                        return width ? base : undefined
+                      })(),
+                      title: onReorderColumn
+                        ? `${col.name} · ${col.type || 'unknown type'} · drag to reorder, Alt+←/→ to move`
+                        : `${col.name} · ${col.type || 'unknown type'}`,
+                      tabIndex: onSort || onReorderColumn ? 0 : undefined,
+                      onKeyDown: onReorderColumn
+                        ? (event) => {
+                            if (!event.altKey) return
+                            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+                            event.preventDefault()
+                            event.stopPropagation()
+                            moveColumn(col.name, event.key === 'ArrowLeft' ? -1 : 1)
+                          }
+                        : undefined,
                       onClick: onSort ? () => onSort(col.name) : undefined,
                       children: [jsxs('span', {
                         className: 'block overflow-hidden text-ellipsis',
@@ -1411,6 +1483,7 @@ function Grid({
                       jsx('span', {
                         key: 'resize',
                         className: 'dbd-col-resize',
+                        draggable: false,
                         title: 'Drag to resize column',
                         onMouseDown: (event) => startColResize(event, col.name),
                         onClick: (event) => event.stopPropagation()
@@ -6678,6 +6751,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const shortcutsPanelRef = useRef(null)
   useDialogFocus(shortcutsPanelRef, shortcutsOpen)
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false)
+  // display order for columns, by name; empty means "as the server listed them"
+  const [columnOrder, setColumnOrder] = useState([])
   const [editor, setEditor] = useState(null)
   const [insertOpen, setInsertOpen] = useState(false)
 
@@ -7234,7 +7309,36 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     )
   }, [sql, activeTabId])
 
-  const currentViewState = () => ({ filters, order, limit, offset, hidden: hiddenColumns })
+  // Column display order. Reordering is a view concern: the server keeps returning its own order, and a
+  // name that arrived after the last reorder (a new column) simply lands at the end.
+  const orderedColumns = (() => {
+    const columns = data && Array.isArray(data.columns) ? data.columns : null
+    if (!columns || !columnOrder.length) return columns
+    const rank = new Map(columnOrder.map((name, index) => [name, index]))
+    const fallback = columnOrder.length + 1
+    return [...columns].sort(
+      (a, b) => (rank.has(a.name) ? rank.get(a.name) : fallback) - (rank.has(b.name) ? rank.get(b.name) : fallback)
+    )
+  })()
+  const reorderColumn = (fromName, toName) => {
+    const names = ((orderedColumns || []).map((column) => column.name) || []).filter(Boolean)
+    const from = names.indexOf(fromName)
+    const to = names.indexOf(toName)
+    if (from < 0 || to < 0 || from === to) return
+    const next = [...names]
+    next.splice(from, 1)
+    next.splice(to, 0, fromName)
+    setColumnOrder(next)
+  }
+
+  const currentViewState = () => ({
+    filters,
+    order,
+    limit,
+    offset,
+    hidden: hiddenColumns,
+    columnOrder
+  })
 
   const applyViewState = (state) => {
     setFilters(Array.isArray(state.filters) ? state.filters : [])
@@ -7243,6 +7347,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     setLimit(state.limit || DEFAULT_LIMIT)
     setOffset(state.offset || 0)
     setHiddenColumns(Array.isArray(state.hidden) ? state.hidden : [])
+    setColumnOrder(Array.isArray(state.columnOrder) ? state.columnOrder : [])
   }
 
   const previewIndex = async (body, title) => {
@@ -7502,7 +7607,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     if (!activeId) return undefined
     const timer = setTimeout(rememberTabs, 250)
     return () => clearTimeout(timer)
-  }, [tabs, activeTabId, activeId, activeDb, filters, order, limit, offset, hiddenColumns])
+  }, [tabs, activeTabId, activeId, activeDb, filters, order, limit, offset, hiddenColumns, columnOrder])
 
   // The one place a scope gets restored, so a click that only changes activeId cannot forget to do it.
   const restoredScope = useRef('')
@@ -9693,7 +9798,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                         ? jsx(Grid, {
                             key: 'grid',
                             showTypes: showColumnTypes,
-                            columns: data ? data.columns : null,
+                            columns: orderedColumns,
                             rows: displayRows,
                             emptyText: dataLoading ? 'Loading…' : 'No rows.',
                             onSort: sortBy,
@@ -9711,6 +9816,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                             onFollowFk: followFk,
                             onLongPress: openCellMenu,
                             hiddenColumns,
+                            onReorderColumn: reorderColumn,
                             selectable: true,
                             selectedRows,
                             onToggleRow: toggleRow,
@@ -11434,6 +11540,7 @@ jsxs('div', {
                     [chord('I'), 'AI autocomplete at the caret (opt-in)'],
                     [chord('Space'), 'Complete at the caret (also Ctrl Alt Space, for IMEs)'],
                     [chord('P'), 'Quick panel — jump to a table or run an action'],
+                    ['Alt + ← / →', 'Move the focused column left or right (or drag its header)'],
                     [zoomKey(), 'Zoom in / out / reset'],
                     [chord(','), 'Settings'],
                     [chord('/'), 'This list'],
