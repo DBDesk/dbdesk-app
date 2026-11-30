@@ -1,5 +1,5 @@
 name: dbdesk
-version: "0.8.18"
+version: "0.8.19"
 description: "DB Desk — a TablePlus-style browser for PostgreSQL, MySQL/MariaDB, ClickHouse, SQLite, MongoDB, Redis/Valkey, MongoDB and Redis/Valkey: connections, SSH tunnels, schema tree, data grid with typed editors, SQL runner, CSV import/export, saved views and read-only agent tools."
 author: "Hermes (Wan)"
 provides_tools:

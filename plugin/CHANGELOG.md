@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.19
+
+- **Enter** (or F2) on a focused cell now opens the cell itself, with a blinking caret, so part of a
+  value can be selected and copied instead of taking the whole row. Works with the arrow keys alone:
+  walk to the cell, press Enter, Shift+arrow or drag to pick the fragment, Ctrl+C, Esc.
+- On a read-only connection the cell opens as a viewer rather than an editor: same text field, no Save,
+  plus a Copy button that copies the selection if there is one and the whole value otherwise.
+- Ctrl+C in the grid now yields to a text selection when one exists — previously it always copied the
+  entire cell, ignoring what the user had highlighted.
+- Double-click opens a read-only cell too; it used to do nothing at all when the table took no writes.
+
 ## 0.8.18
 
 - The operator menu now depends on the column. An integer, a money column, a date or a boolean gets

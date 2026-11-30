@@ -34,6 +34,19 @@ def call_span(text, open_paren):
                 continue
             if ch == in_str:
                 in_str = None
+        elif text.startswith("//", i):
+            # An apostrophe in a comment ("TablePlus' gesture") used to open a string that never closed,
+            # which is how this scanner reported "unbalanced" for perfectly valid code.
+            newline = text.find("\n", i)
+            if newline == -1:
+                break
+            i = newline
+        elif text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            if close == -1:
+                break
+            i = close + 2
+            continue
         elif ch in "\"'`":
             in_str = ch
         elif ch in "([{":

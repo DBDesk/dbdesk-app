@@ -1139,6 +1139,7 @@ function Grid({
   pk,
   editable,
   onEditCell,
+  onOpenCell,
   onDeleteRow,
   selection,
   onSelectCell,
@@ -1232,7 +1233,16 @@ function Grid({
     else if (event.key === 'End') next = { r: current.r, c: lastCol }
     else if (event.key === 'PageDown') next = { r: Math.min(lastRow, current.r + 10), c: current.c }
     else if (event.key === 'PageUp') next = { r: Math.max(0, current.r - 10), c: current.c }
-    else if ((event.metaKey || event.ctrlKey) && (event.key === 'c' || event.key === 'C')) {
+    else if (event.key === 'Enter' || event.key === 'F2') {
+      // TablePlus' gesture: open the cell itself, so the caret blinks and a fragment can be selected.
+      event.preventDefault()
+      const cell = document.querySelector(`[data-cell="${current.r}:${current.c}"]`)
+      const value = rows[current.r] ? rows[current.r][current.c] : null
+      if (cell && onOpenCell) onOpenCell(current.r, current.c, value, cell.getBoundingClientRect())
+      return
+    } else if ((event.metaKey || event.ctrlKey) && (event.key === 'c' || event.key === 'C')) {
+      const picked = typeof window !== 'undefined' ? String(window.getSelection() || '') : ''
+      if (picked) return // the user selected something: let the browser copy exactly that
       const cell = document.activeElement
       if (cell && cell.dataset && cell.dataset.cell) {
         const text = cell.innerText
@@ -1467,10 +1477,16 @@ function Grid({
                             onTouchEnd: cancelTouch,
                             onTouchMove: cancelTouch,
                             onTouchCancel: cancelTouch,
-                            onDoubleClick: editable
-                              ? (event) =>
-                                  onEditCell(ri, ci, value, event.currentTarget.getBoundingClientRect())
-                              : undefined,
+                            onDoubleClick:
+                              onOpenCell || editable
+                                ? (event) =>
+                                    (onOpenCell || onEditCell)(
+                                      ri,
+                                      ci,
+                                      value,
+                                      event.currentTarget.getBoundingClientRect()
+                                    )
+                                : undefined,
                             children:
                               fkMap && columns[ci] && fkMap[columns[ci].name] && value !== null
                                 ? jsxs('span', {
@@ -1570,7 +1586,7 @@ function Field({ label, hint, children }) {
   })
 }
 
-function CellEditor({ editor, column, onCancel, onSave }) {
+function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
   const kind = columnKind(column.type)
   const [value, setValue] = useState(editor.value === null ? '' : String(editor.value))
   const [flag, setFlag] = useState(isTruthy(editor.value))
@@ -1620,6 +1636,101 @@ function CellEditor({ editor, column, onCancel, onSave }) {
 
   const top = Math.max(8, Math.min(window.innerHeight - 220, editor.rect.bottom + 4))
   const left = Math.max(8, Math.min(window.innerWidth - 300, editor.rect.left))
+
+  // Reading a value, not changing it: a real text field so the caret blinks and part of the value can be
+  // selected and copied, which a <td> with ellipsis cannot offer no matter how it is styled.
+  if (readOnly) {
+    const copySelection = async () => {
+      const field = document.querySelector('[data-dbdesk-editor="readonly"]')
+      const start = field && field.selectionStart != null ? field.selectionStart : 0
+      const end = field && field.selectionEnd != null ? field.selectionEnd : 0
+      const chosen = field && end > start ? field.value.slice(start, end) : value
+      if (!chosen) return
+      try {
+        await navigator.clipboard.writeText(chosen)
+      } catch {
+        /* clipboard blocked: the user can still select and press the native shortcut */
+      }
+    }
+    return jsxs('div', {
+      key: 'viewer',
+      className: 'fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4',
+      children: [
+        jsx('button', {
+          key: 'bg',
+          type: 'button',
+          'aria-label': 'Close the cell viewer',
+          className: 'absolute inset-0 cursor-default',
+          onClick: onCancel
+        }),
+        jsxs('div', {
+          key: 'panel',
+          className:
+            'relative flex max-h-[86vh] w-full max-w-[620px] flex-col gap-2 rounded-[6px] border border-(--ui-stroke-secondary) bg-background p-3 shadow-2xl',
+          children: [
+            jsxs('div', {
+              key: 'head',
+              className: 'flex items-center gap-2',
+              children: [
+                jsx(Codicon, { key: 'i', name: column.pk ? 'key' : 'symbol-string', className: 'text-(--ui-text-tertiary)' }),
+                jsx('span', {
+                  key: 'n',
+                  className: 'min-w-0 flex-1 truncate font-mono text-[12px] font-semibold',
+                  children: column.name
+                }),
+                jsx('span', {
+                  key: 't',
+                  className: 'shrink-0 text-[10.5px] text-(--ui-text-tertiary)',
+                  children: shortenType(column.type)
+                })
+              ]
+            }),
+            jsx('textarea', {
+              key: 'value',
+              'data-dbdesk-editor': 'readonly',
+              autoFocus: true,
+              spellCheck: false,
+              value,
+              rows: Math.min(18, Math.max(4, String(value).split('\n').length + 1)),
+              onChange: (event) => setValue(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  onCancel()
+                } else if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+                  event.preventDefault()
+                  onCancel()
+                } else if ((event.metaKey || event.ctrlKey) && (event.key === 'c' || event.key === 'C')) {
+                  // the selection is what the user wants; the browser's own copy is correct here
+                }
+              },
+              className:
+                'w-full resize-y rounded-[4px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[12px] leading-5 outline-none focus:border-primary/60'
+            }),
+            jsxs('div', {
+              key: 'foot',
+              className: 'flex items-center gap-2',
+              children: [
+                jsx('span', {
+                  key: 'hint',
+                  className: 'min-w-0 flex-1 text-[10.5px] text-(--ui-text-tertiary)',
+                  children: 'Select what you need, Ctrl+C copies the selection · Esc closes'
+                }),
+                jsx(Button, {
+                  key: 'copy',
+                  variant: 'secondary',
+                  size: 'xs',
+                  onClick: () => void copySelection(),
+                  children: 'Copy'
+                }),
+                jsx(Button, { key: 'close', variant: 'default', size: 'xs', onClick: onCancel, children: 'Close' })
+              ]
+            })
+          ]
+        })
+      ]
+    })
+  }
   const field =
     'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background px-2 font-mono text-[12px] outline-none focus:border-primary/60 disabled:opacity-40'
 
@@ -7549,6 +7660,21 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     })
   }
 
+  /** Enter / F2 / double-click on a cell: edit it if this table takes writes, otherwise just show it
+   *  in a real text field so part of the value can be selected and copied. */
+  const openCell = (rowIndex, columnIndex, value, rect) => {
+    if (!data || !data.columns) return
+    const source = data.columns[columnIndex]
+    const meta = columnsMeta.find((column) => column.name === (source && source.name))
+    if (!meta) return
+    const writable = Boolean(active && !active.readonly && (active.writes_allowed ?? true))
+    if (writable) {
+      editCell(rowIndex, columnIndex, value, rect)
+      return
+    }
+    setEditor({ rowIndex, columnIndex, value, rect, column: meta, readOnly: true })
+  }
+
   const previewMutation = (path, body) =>
     call(path, { method: 'POST', body: { ...body, preview: true } })
 
@@ -9481,6 +9607,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                             pk: pkColumns.map((column) => column.name),
                             editable: rowsEditable,
                             onEditCell: editCell,
+                            onOpenCell: openCell,
                             onDeleteRow: rowsEditable ? deleteRow : undefined,
                             selection,
                             onSelectCell: selectCell,
@@ -11519,6 +11646,7 @@ jsxs('div', {
             key: 'editor',
             editor,
             column: editor.column,
+            readOnly: Boolean(editor.readOnly),
             onCancel: () => setEditor(null),
             onSave: saveEdit
           })
