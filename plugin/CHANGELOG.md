@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.27
+
+- A JSON column is now read as JSON. Callback and API-log tables store a body whose quotes were escaped into
+  the text (`{\"Success\":false,...}`), so the cell viewer showed one long line of backslashes that wrapped
+  mid-token. It now opens indented with a `JSON` badge, a `Formatted / Raw` switch (Raw is exactly what the
+  database stores) and a `Wrap` toggle that starts off for long single-line values.
+- Copy still gives the stored value; `Copy shown` gives the indented text when you want to paste it into a
+  bug report. The write path is untouched: nothing reformats a value you are about to save.
 ## 0.8.26
 
 - An MCP or HTTP connection can now generate SQL, export SQL and use AI autocomplete — as long as it says

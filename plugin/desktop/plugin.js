@@ -1736,6 +1736,52 @@ function Field({ label, hint, children }) {
   })
 }
 
+/**
+ * JSON that arrives as text should be readable without touching the value.
+ *
+ * A gateway column (`res_body`, `payload`, `response`) usually stores JSON as a *string*, sometimes twice:
+ * the text is `{"Success":false,...}` with the inner quotes escaped by whatever put it there. Shown raw in
+ * a textarea it is one long line of backslashes that wraps mid-token — that is the unreadable thing.
+ *
+ * Returns the pretty-printed text, or null when the value is not JSON or is already exactly that text.
+ */
+function prettyJsonText(raw) {
+  const original = String(raw === null || raw === undefined ? '' : raw).trim()
+  if (!original) return null
+  let text = original
+  // Up to three attempts: JSON, a JSON string holding JSON, and JSON whose quotes a gateway escaped
+  // into the text itself (`{\"Success\":false}`), which is what these callback columns actually store.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const first = text[0]
+    // `"` because a JSON string may hold the body: unwrapping it is the next iteration's job
+    if (first !== '{' && first !== '[' && first !== '"') return null
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      const unescaped = text.replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+      if (unescaped === text) return null
+      text = unescaped
+      continue
+    }
+    if (typeof parsed === 'string') {
+      const inner = parsed.trim()
+      if (!inner) return null
+      text = inner
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object') return null
+    let formatted
+    try {
+      formatted = JSON.stringify(parsed, null, 2)
+    } catch {
+      return null
+    }
+    return formatted === original ? null : formatted
+  }
+  return null
+}
+
 function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
   const kind = columnKind(column.type)
   const [value, setValue] = useState(editor.value === null ? '' : String(editor.value))
@@ -1745,6 +1791,14 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
   const [err, setErr] = useState('')
   const [phpView, setPhpView] = useState('')
   const [phpError, setPhpError] = useState('')
+  // Reading a value: JSON gets pretty-printed by default, whatever the column type says it holds.
+  const [showFormatted, setShowFormatted] = useState(true)
+  const [wrapChoice, setWrapChoice] = useState(null)
+  const pretty = useMemo(() => (readOnly ? prettyJsonText(value) : null), [readOnly, value])
+  const shown = readOnly && showFormatted && pretty ? pretty : value
+  // A single very long line is far easier to read with a horizontal scroll than wrapped mid-token, but a
+  // multi-line value should wrap. The user can override either way.
+  const wrap = wrapChoice === null ? !(shown.length > 120 && !shown.includes('\n')) : wrapChoice
 
   useEffect(() => {
     if (kind !== 'json' || editor.value === null || editor.value === undefined) return
@@ -1788,12 +1842,14 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
   // had already picked and leave the caret at its end so the selection can be extended here.
   useEffect(() => {
     if (!readOnly || !editor.selectTo) return
+    // indices come from the raw value; formatting changes them, so the carry-over is skipped there
+    if (pretty && showFormatted) return
     const field = document.querySelector('[data-dbdesk-editor="readonly"]')
     if (!field) return
     const end = Math.min(Number(editor.selectTo) || 0, field.value.length)
     field.focus()
     field.setSelectionRange(Math.max(0, end > 0 ? 0 : 0), end)
-  }, [readOnly])
+  }, [readOnly, pretty, showFormatted])
 
   const top = Math.max(8, Math.min(window.innerHeight - 220, editor.rect.bottom + 4))
   const left = Math.max(8, Math.min(window.innerWidth - 300, editor.rect.left))
@@ -1839,6 +1895,46 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
                   className: 'min-w-0 flex-1 truncate font-mono text-[12px] font-semibold',
                   children: column.name
                 }),
+                pretty
+                  ? jsx('span', {
+                      key: 'json',
+                      className:
+                        'shrink-0 rounded-[3px] bg-(--ui-bg-secondary) px-1.5 py-0.5 text-[10px] font-medium text-(--ui-text-secondary)',
+                      children: 'JSON'
+                    })
+                  : null,
+                pretty
+                  ? jsxs('div', {
+                      key: 'view',
+                      className: 'flex shrink-0 items-center gap-1',
+                      children: [
+                        jsx(Button, {
+                          key: 'f',
+                          variant: showFormatted ? 'secondary' : 'ghost',
+                          size: 'sm',
+                          title: 'Show the value as indented JSON',
+                          onClick: () => setShowFormatted(true),
+                          children: 'Formatted'
+                        }),
+                        jsx(Button, {
+                          key: 'r',
+                          variant: showFormatted ? 'ghost' : 'secondary',
+                          size: 'sm',
+                          title: 'Show exactly what the database stores',
+                          onClick: () => setShowFormatted(false),
+                          children: 'Raw'
+                        })
+                      ]
+                    })
+                  : null,
+                jsx(Button, {
+                  key: 'wrap',
+                  variant: wrap ? 'ghost' : 'secondary',
+                  size: 'sm',
+                  title: wrap ? 'Stop wrapping long lines' : 'Wrap long lines',
+                  onClick: () => setWrapChoice(!wrap),
+                  children: 'Wrap'
+                }),
                 jsx('span', {
                   key: 't',
                   className: 'shrink-0 text-[10.5px] text-(--ui-text-tertiary)',
@@ -1851,8 +1947,10 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
               'data-dbdesk-editor': 'readonly',
               autoFocus: true,
               spellCheck: false,
-              value,
-              rows: Math.min(18, Math.max(4, String(value).split('\n').length + 1)),
+              value: shown,
+              wrap: wrap ? 'soft' : 'off',
+              style: { whiteSpace: wrap ? 'pre-wrap' : 'pre', tabSize: 2 },
+              rows: Math.min(20, Math.max(4, String(shown).split('\n').length + 1)),
               onChange: (event) => setValue(event.target.value),
               onKeyDown: (event) => {
                 if (event.key === 'Escape') {
@@ -1875,12 +1973,31 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
                 jsx('span', {
                   key: 'hint',
                   className: 'min-w-0 flex-1 text-[10.5px] text-(--ui-text-tertiary)',
-                  children: 'Select what you need, Ctrl+C copies the selection · Esc closes'
+                  children: pretty && showFormatted
+                    ? 'Formatted for reading; Raw shows exactly what is stored · Esc closes'
+                    : 'Select what you need, Ctrl+C copies the selection · Esc closes'
                 }),
+                pretty && showFormatted
+                  ? jsx(Button, {
+                      key: 'copy-shown',
+                      variant: 'ghost',
+                      size: 'xs',
+                      title: 'Copy the indented text, not the stored value',
+                      onClick: async () => {
+                        try {
+                          await navigator.clipboard.writeText(shown)
+                        } catch {
+                          /* clipboard blocked */
+                        }
+                      },
+                      children: 'Copy shown'
+                    })
+                  : null,
                 jsx(Button, {
                   key: 'copy',
                   variant: 'secondary',
                   size: 'xs',
+                  title: 'Copy the value as stored',
                   onClick: () => void copySelection(),
                   children: 'Copy'
                 }),
