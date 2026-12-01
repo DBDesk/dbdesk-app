@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ai;
 mod engine;
 mod gateway;
 mod store;
@@ -199,6 +200,173 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
     })))
 }
 
+
+
+fn ai_error(error: impl std::fmt::Display) -> ApiError {
+    ApiError(StatusCode::BAD_GATEWAY, format!("AI: {error}"))
+}
+
+#[derive(Deserialize)]
+struct AiAskBody {
+/// The shape of the database, as text: `schema.table(column type, …)`. The caller builds it; rows never
+    /// leave the machine, and this handler could not send one if it wanted to.
+    #[serde(default)]
+    schema: String,
+    question: String,
+    #[serde(default)]
+    dialect: String,
+    #[serde(default)]
+    connection_id: String,
+}
+
+async fn ai_config(State(app): State<App>) -> Api<Value> {
+    let settings = ai::load(&app.store.data_dir());
+    Ok(Json(json!({
+        "base_url": settings.base_url,
+        "model": settings.model,
+        "configured": !settings.api_key_enc.is_empty(),
+        "ai_complete": settings.ai_complete,
+    })))
+}
+
+#[derive(Deserialize)]
+struct AiConfigBody {
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    ai_complete: Option<bool>,
+}
+
+async fn ai_config_save(State(app): State<App>, Json(body): Json<AiConfigBody>) -> Api<Value> {
+    let data_dir = app.store.data_dir();
+    let mut settings = ai::load(&data_dir);
+    if let Some(base) = body.base_url.filter(|value| !value.trim().is_empty()) {
+        settings.base_url = base.trim().to_string();
+    }
+    if let Some(model) = body.model.filter(|value| !value.trim().is_empty()) {
+        settings.model = model.trim().to_string();
+    }
+    if let Some(flag) = body.ai_complete {
+        settings.ai_complete = flag;
+    }
+    if let Some(key) = body.api_key.filter(|value| !value.is_empty()) {
+        settings.api_key_enc = app.store.seal(&key).map_err(internal)?;
+    }
+    ai::save(&data_dir, &settings)?;
+    Ok(Json(json!({
+        "ok": true,
+        "configured": !settings.api_key_enc.is_empty(),
+        "base_url": settings.base_url,
+        "model": settings.model,
+        "ai_complete": settings.ai_complete,
+    })))
+}
+
+#[derive(Deserialize)]
+struct AiModelsBody {
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+async fn ai_models(State(app): State<App>, Json(body): Json<AiModelsBody>) -> Api<Value> {
+    let data_dir = app.store.data_dir();
+    let settings = ai::load(&data_dir);
+    let base = body
+        .base_url
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| settings.base_url.clone())
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(bad_request("the base URL must start with http:// or https://"));
+    }
+    let token = match body.api_key.filter(|value| !value.trim().is_empty()) {
+        Some(key) => key,
+        None => ai::key(&app.store, &settings)?,
+    };
+    if token.trim().is_empty() {
+        return Err(bad_request("add an API key first, then detect models"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .map_err(|error| ai_error(error))?;
+    let response = client
+        .get(format!("{base}/models"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|error| ai_error(error))?;
+    let status = response.status();
+    let text = response.text().await.map_err(|error| ai_error(error))?;
+    if !status.is_success() {
+        let first = text.lines().next().unwrap_or("").chars().take(300).collect::<String>();
+        return Err(bad_request(format!("the provider answered {status}: {first}")));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| bad_request("the provider answered something that is not JSON"))?;
+    let mut models: Vec<String> = Vec::new();
+    if let Some(items) = value.get("data").or_else(|| value.get("models")).and_then(Value::as_array) {
+        for item in items {
+            let name = item
+                .get("id")
+                .or_else(|| item.get("name"))
+                .or_else(|| item.get("model"))
+                .and_then(Value::as_str);
+            if let Some(name) = name {
+                models.push(name.to_string());
+            }
+        }
+    }
+    models.sort();
+    models.dedup();
+    Ok(Json(json!({ "models": models, "count": models.len() })))
+}
+
+async fn ai_ask(State(app): State<App>, Json(body): Json<AiAskBody>) -> Api<Value> {
+    if body.question.trim().is_empty() {
+        return Err(bad_request("a question is required"));
+    }
+    let settings = ai::load(&app.store.data_dir());
+    let token = ai::key(&app.store, &settings)?;
+    let dialect = if body.dialect.trim().is_empty() {
+        if body.connection_id.is_empty() {
+            "sql".to_string()
+        } else {
+            app.store
+                .connection(&body.connection_id)
+                .map(|connection| connection.kind)
+                .unwrap_or_else(|_| "sql".to_string())
+        }
+    } else {
+        body.dialect.clone()
+    };
+    let (system, user) = ai::prompt(&body.question, &body.schema, &dialect);
+    let started = Instant::now();
+    let completion = ai::complete(
+        &settings,
+        &token,
+        &system,
+        &user,
+        std::time::Duration::from_secs(90),
+    )
+    .await?;
+    let (sql, explanation) = ai::sql_from_answer(&completion.text);
+    Ok(Json(json!({
+        "sql": sql,
+        "explanation": explanation,
+        "model": completion.model,
+        "usage": completion.usage,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    })))
+}
 
 #[derive(Deserialize)]
 struct ExportQuery {
@@ -442,6 +610,9 @@ async fn main() {
         .route("/api/query", post(run_query))
         .route("/api/export", get(export))
         .route("/api/import", post(import))
+        .route("/api/ai/config", get(ai_config).post(ai_config_save))
+        .route("/api/ai/models", post(ai_models))
+        .route("/api/ai/sql", post(ai_ask))
         .with_state(app);
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(address).await {

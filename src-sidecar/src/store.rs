@@ -182,6 +182,31 @@ impl Store {
         Ok(if plain.is_empty() { None } else { Some(plain) })
     }
 
+    /// The folder the sidecar keeps `connections.json`, `vault.key` and `ai.json` in.
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        self.home.join("data")
+    }
+
+    /// Seal a value the way connections are sealed, so a key on disk is never a key in the clear.
+    pub fn seal(&self, plain: &str) -> Result<String, String> {
+        use aes_gcm::aead::Aead;
+        use aes_gcm::KeyInit;
+        let key = self.key()?;
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|error| format!("vault: {error}"))?;
+        let mut nonce = [0u8; 12];
+        {
+            use aes_gcm::aead::rand_core::RngCore;
+            let mut rng = aes_gcm::aead::OsRng;
+            rng.fill_bytes(&mut nonce);
+        }
+        let sealed = cipher
+            .encrypt(Nonce::from_slice(&nonce), Payload { msg: plain.as_bytes(), aad: AAD })
+            .map_err(|_| "vault: cannot seal this value".to_string())?;
+        let mut body = nonce.to_vec();
+        body.extend_from_slice(&sealed);
+        Ok(format!("v1:{}", URL_SAFE.encode(body)))
+    }
+
     pub fn decrypt(&self, token: &str) -> Result<String, String> {
         if token.is_empty() {
             return Ok(String::new());
