@@ -60,7 +60,7 @@ class ReorderMathTest(unittest.TestCase):
         self.assertIn("setColumnOrder(next)", body)
 
     def test_unknown_columns_fall_to_the_end(self):
-        helper = block("  const orderedColumns = (() => {", 900)
+        helper = block("  const orderedColumns = (() => {", 1800)
         self.assertIn("const fallback = columnOrder.length + 1", helper)
         self.assertIn("rank.has(a.name) ? rank.get(a.name) : fallback", helper)
 
@@ -83,7 +83,7 @@ class OrderIsViewStateTest(unittest.TestCase):
 
     def test_a_table_with_no_saved_order_keeps_the_table_order(self):
         """Not the payload's order — the catalogue's: see tests/test_column_default_order.py."""
-        helper = block("  const orderedColumns = (() => {", 1200)
+        helper = block("  const orderedColumns = (() => {", 1800)
         self.assertIn("if (!columnsMeta.length) return withIndex", helper)
         self.assertIn("const position = new Map(columnsMeta.map((column, index) => [column.name, index]))", helper)
 

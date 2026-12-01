@@ -115,8 +115,9 @@ class CellAlignmentTest(unittest.TestCase):
 
     def test_each_column_carries_its_value_position(self):
         at = self.PLUGIN.index("  const orderedColumns = (() => {")
-        block = self.PLUGIN[at : at + 1200]
-        self.assertIn("const withIndex = columns.map((column, index) => ({ ...column, valueIndex: index }))", block)
+        block = self.PLUGIN[at : at + 1600]
+        self.assertIn("const withIndex = columns.map((column, index) => ({", block)
+        self.assertIn("valueIndex: index", block)
 
     def test_cells_are_drawn_by_walking_columns_not_the_row(self):
         at = self.PLUGIN.index("columns.map((col, ci) => {")

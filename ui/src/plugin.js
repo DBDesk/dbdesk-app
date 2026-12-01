@@ -1447,8 +1447,8 @@ function Grid({
                         return width ? base : undefined
                       })(),
                       title: onReorderColumn
-                        ? `${col.name} · ${col.type || 'unknown type'} · drag to reorder, Alt+←/→ to move`
-                        : `${col.name} · ${col.type || 'unknown type'}`,
+                        ? `${col.name} · ${col.type || 'type not reported'} · drag to reorder, Alt+←/→ to move`
+                        : `${col.name} · ${col.type || 'type not reported'}`,
                       tabIndex: onSort || onReorderColumn ? 0 : undefined,
                       onKeyDown: onReorderColumn
                         ? (event) => {
@@ -7317,7 +7317,15 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const orderedColumns = (() => {
     const columns = data && Array.isArray(data.columns) ? data.columns : null
     if (!columns) return columns
-    const withIndex = columns.map((column, index) => ({ ...column, valueIndex: index }))
+    // A gateway may hand back bare names (the MCP row payload does exactly that), so the type shown in
+    // the header comes from the column metadata when the payload has none. "unknown type" on every
+    // column of a perfectly well-described table is the app failing to look, not the database failing to say.
+    const metaByName = new Map(columnsMeta.map((column) => [column.name, column]))
+    const withIndex = columns.map((column, index) => ({
+      ...column,
+      type: column.type || (metaByName.get(column.name) || {}).type || '',
+      valueIndex: index
+    }))
     if (columnOrder.length) {
       const rank = new Map(columnOrder.map((name, index) => [name, index]))
       const fallback = columnOrder.length + 1

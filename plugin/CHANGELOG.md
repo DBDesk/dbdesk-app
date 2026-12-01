@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.25
+
+- A column header no longer claims "unknown type" when the answer is sitting in the column metadata. The
+  gateway on an MCP connection sends bare column names with the rows, so every tooltip read "created_at ·
+  type not reported"; the type now comes from the catalogue, and if it is genuinely unavailable the header
+  says so instead of inventing "unknown".
+- An MCP gateway that does report column types no longer has them dropped in transit.
 ## 0.8.24
 
 - Columns now default to the table's own order — the catalogue's ordinal position, which is what the

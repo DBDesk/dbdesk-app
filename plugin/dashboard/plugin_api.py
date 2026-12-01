@@ -4167,10 +4167,16 @@ def _mcp_table(value: Any):
             )
             return _mcp_table(text)
         if "columns" in value and "rows" in value:
-            columns = [
-                {"name": str(column.get("name") if isinstance(column, dict) else column)}
-                for column in value["columns"]
-            ]
+            columns = []
+            for column in value["columns"]:
+                if isinstance(column, dict):
+                    entry = {"name": str(column.get("name"))}
+                    # a gateway that does report types should not have them thrown away here
+                    if column.get("type"):
+                        entry["type"] = str(column["type"])
+                    columns.append(entry)
+                else:
+                    columns.append({"name": str(column)})
             return columns, [list(row) for row in value["rows"]]
         for key in ("rows", "data", "result"):
             if key in value:
