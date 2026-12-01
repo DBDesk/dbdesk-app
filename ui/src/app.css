@@ -172,3 +172,49 @@ body {
   flex-direction: column;
   gap: 2px;
 }
+
+/* The window frame, on macOS only: the traffic lights float over this band, and the band is what you grab
+   to move the window. It has to read as "frame", not "toolbar" — a step darker than the toolbar, a hairline
+   underneath, and a grab cursor. */
+.dbd-titlebar {
+  height: 40px;
+  flex: 0 0 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 96px; /* room for the traffic lights, even at 80% zoom */
+  zoom: var(--dbdesk-titlebar-zoom, 1); /* the band stays 40px on screen at every content zoom */
+  background: var(--ui-titlebar-bg, #eceef2);
+  border-bottom: 1px solid var(--ui-titlebar-stroke, rgba(0, 0, 0, 0.14));
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 120ms ease;
+}
+
+/* Pressing the band must feel like grabbing the window, and hovering it must answer "can I?" */
+.dbd-titlebar:hover {
+  background: var(--ui-titlebar-bg-hover, #e6e8ed);
+}
+
+.dbd-titlebar:active {
+  background: var(--ui-titlebar-bg-active, #dfe2e8);
+}
+
+.dbd-titlebar-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ui-titlebar-fg, #4b5563);
+  pointer-events: none; /* the whole band drags, including the text */
+}
+
+@media (prefers-color-scheme: dark) {
+  .dbd-titlebar {
+    background: var(--ui-titlebar-bg, #1c1d21);
+    border-bottom-color: var(--ui-titlebar-stroke, rgba(255, 255, 255, 0.12));
+  }
+  .dbd-titlebar-title {
+    color: var(--ui-titlebar-fg, #9aa0aa);
+  }
+}

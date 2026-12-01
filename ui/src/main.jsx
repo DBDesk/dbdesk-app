@@ -31,6 +31,13 @@ function readZoom() {
 async function applyZoom(scale) {
   const value = ZOOM_STEPS.includes(scale) ? scale : 1
   uiSet(ZOOM_KEY, String(value))
+  // The window frame must not zoom with the content: a title bar that doubles at 200% (and pushes the
+  // macOS traffic lights into the middle of the window) reads as a bug. Undo the zoom on that one band.
+  try {
+    document.documentElement.style.setProperty('--dbdesk-titlebar-zoom', String(1 / value))
+  } catch {
+    /* no document (tests) */
+  }
   if (window.__TAURI_INTERNALS__) {
     try {
       const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow')
@@ -263,6 +270,49 @@ function useNativeNotifications() {
   }, [])
 }
 
+/**
+ * The strip you grab to move the window.
+ *
+ * On macOS the window is configured with `titleBarStyle: Overlay`, so the system title bar is gone and the
+ * traffic lights float over our content. Without a strip of our own, the only draggable pixels were a region
+ * that looked exactly like the toolbar underneath — the user had to guess. So: a band that is one shade off
+ * the toolbar, a hairline under it, and `data-tauri-drag-region` across the whole thing, which is what makes
+ * Tauri treat it as the window frame.
+ *
+ * Only in the packaged app (a browser tab must not show a fake title bar), and only on macOS — Windows and
+ * Linux keep their native frame.
+ */
+function TitleBar() {
+  const [shown, setShown] = useState(false)
+
+  useEffect(() => {
+    const packaged = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)
+    setShown(packaged && isMacOS())
+  }, [])
+
+  const zoom = () => {
+    // double-clicking a macOS title bar zooms the window; that is what people expect to happen here
+    import('@tauri-apps/api/window')
+      .then((mod) => mod.getCurrentWindow().toggleMaximize())
+      .catch(() => {})
+  }
+
+  if (!shown) return null
+  return (
+    <div
+      className="dbd-titlebar"
+      data-tauri-drag-region
+      onDoubleClick={zoom}
+      title="Drag to move the window · double-click to zoom"
+      role="presentation"
+    >
+      <span className="dbd-titlebar-title" data-tauri-drag-region>
+        DB Desk
+      </span>
+    </div>
+  )
+}
+
 function Shell() {
   useNativeNotifications()
   const [view, setView] = useState('connections')
@@ -413,7 +463,12 @@ window.__dbdeskUi = { get: uiGet, set: uiSet }
 
 createRoot(document.getElementById('root')).render(
   <>
-    <Shell />
+    <div className="flex h-full min-h-0 flex-col">
+      <TitleBar />
+      <div className="min-h-0 flex-1">
+        <Shell />
+      </div>
+    </div>
     <Toasts />
     <UpdatePill version={APP_VERSION} />
   </>
