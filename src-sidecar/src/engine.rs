@@ -1,0 +1,625 @@
+//! One place per engine, one shape out.
+//!
+//! Every engine answers the same four questions — what tables are there, what columns does a table have,
+//! give me a page of rows, run this SQL — and the routes stay ignorant of which engine answered. Engines
+//! arrive one at a time (B2); the ones that are not here yet say so by name.
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use crate::store::Connection;
+use crate::{ColumnOut, Page, TableOut, bad_request, not_implemented};
+
+pub const MAX_ROWS: i64 = 200_000;
+
+pub fn supported() -> &'static [&'static str] {
+    &["sqlite", "postgres", "mysql", "clickhouse"]
+}
+
+// --------------------------------------------------------------------------- dispatch
+
+pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOut>, crate::ApiError> {
+    match connection.kind.as_str() {
+        "sqlite" => sqlite::tree(connection),
+        "postgres" => postgres::tree(connection, database).await,
+        "mysql" => mysql::tree(connection, database).await,
+        "clickhouse" => clickhouse::tree(connection, database).await,
+        other => Err(not_implemented(other)),
+    }
+}
+
+pub async fn columns(
+    connection: &Connection,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<ColumnOut>, crate::ApiError> {
+    match connection.kind.as_str() {
+        "sqlite" => sqlite::columns(connection, schema, table),
+        "postgres" => postgres::columns(connection, database, schema, table).await,
+        "mysql" => mysql::columns(connection, database, schema, table).await,
+        "clickhouse" => clickhouse::columns(connection, database, schema, table).await,
+        other => Err(not_implemented(other)),
+    }
+}
+
+pub struct RowQuery<'a> {
+    pub database: &'a str,
+    pub schema: &'a str,
+    pub table: &'a str,
+    pub limit: i64,
+    pub offset: i64,
+    pub order_by: &'a str,
+    pub order_dir: &'a str,
+}
+
+pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+    match connection.kind.as_str() {
+        "sqlite" => sqlite::rows(connection, query),
+        "postgres" => postgres::rows(connection, query).await,
+        "mysql" => mysql::rows(connection, query).await,
+        "clickhouse" => clickhouse::rows(connection, query).await,
+        other => Err(not_implemented(other)),
+    }
+}
+
+pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+    match connection.kind.as_str() {
+        "sqlite" => sqlite::query(connection, sql, limit),
+        "postgres" => postgres::query(connection, database, sql, limit).await,
+        "mysql" => mysql::query(connection, database, sql, limit).await,
+        "clickhouse" => clickhouse::query(connection, database, sql, limit).await,
+        other => Err(not_implemented(other)),
+    }
+}
+
+// --------------------------------------------------------------------------- shared helpers
+
+pub fn quote_double(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+pub fn quote_backtick(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+pub fn direction(order_dir: &str) -> &'static str {
+    if order_dir.eq_ignore_ascii_case("desc") { "DESC" } else { "ASC" }
+}
+
+pub fn internal(kind: &str, error: impl std::fmt::Display) -> crate::ApiError {
+    crate::ApiError(StatusCode::BAD_REQUEST, format!("{kind}: {error}"))
+}
+
+// --------------------------------------------------------------------------- SQLite
+
+pub mod sqlite {
+    use super::*;
+    use rusqlite::OpenFlags;
+
+    fn open(connection: &Connection) -> Result<rusqlite::Connection, crate::ApiError> {
+        let db = rusqlite::Connection::open_with_flags(
+            &connection.dbname,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|error| internal("SQLite", error))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|error| internal("SQLite", error))?;
+        Ok(db)
+    }
+
+    pub fn tree(connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+        let db = open(connection)?;
+        let mut statement = db
+            .prepare(
+                "SELECT type, name FROM sqlite_master \
+                 WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .map_err(|error| internal("SQLite", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                let kind: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                Ok(TableOut {
+                    schema: "main".into(),
+                    name,
+                    kind: if kind == "view" { "view".into() } else { "table".into() },
+                    est_rows: 0,
+                })
+            })
+            .map_err(|error| internal("SQLite", error))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| internal("SQLite", error))
+    }
+
+    pub fn columns(connection: &Connection, schema: &str, table: &str) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        let db = open(connection)?;
+        let sql = format!("PRAGMA {}.table_info({})", quote_double(schema), quote_double(table));
+        let mut statement = db.prepare(&sql).map_err(|error| internal("SQLite", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                let name: String = row.get(1)?;
+                let kind: String = row.get(2)?;
+                Ok(ColumnOut { name, kind })
+            })
+            .map_err(|error| internal("SQLite", error))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| internal("SQLite", error))
+    }
+
+    pub fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+        let db = open(connection)?;
+        let target = format!("{}.{}", quote_double(query.schema), quote_double(query.table));
+        let mut sql = format!("SELECT * FROM {target}");
+        if !query.order_by.is_empty() {
+            sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {}", query.limit + 1, query.offset));
+        let mut page = run(&db, &sql, query.limit)?;
+        if page.columns.is_empty() {
+            page.columns = columns(connection, query.schema, query.table)?;
+        }
+        Ok(page)
+    }
+
+    pub fn query(connection: &Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        let db = open(connection)?;
+        run(&db, sql, limit)
+    }
+
+    fn run(db: &rusqlite::Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        let mut statement = db.prepare(sql).map_err(|error| internal("SQLite", error))?;
+        let columns: Vec<ColumnOut> = statement
+            .columns()
+            .iter()
+            .map(|column| ColumnOut {
+                name: column.name().to_string(),
+                kind: column.decl_type().unwrap_or("").to_string(),
+            })
+            .collect();
+        let width = columns.len();
+        let mut rows = Vec::new();
+        let mut cursor = statement.query([]).map_err(|error| internal("SQLite", error))?;
+        while let Some(row) = cursor.next().map_err(|error| internal("SQLite", error))? {
+            let mut values = Vec::with_capacity(width);
+            for index in 0..width {
+                values.push(cell(row, index));
+            }
+            rows.push(values);
+            if rows.len() as i64 > limit {
+                break;
+            }
+        }
+        let truncated = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        Ok(Page { columns, rows, truncated })
+    }
+
+    fn cell(row: &rusqlite::Row<'_>, index: usize) -> Value {
+        use rusqlite::types::ValueRef;
+        match row.get_ref(index) {
+            Ok(ValueRef::Null) => Value::Null,
+            Ok(ValueRef::Integer(number)) => json!(number),
+            Ok(ValueRef::Real(number)) => json!(number),
+            Ok(ValueRef::Text(bytes)) => json!(String::from_utf8_lossy(bytes)),
+            Ok(ValueRef::Blob(bytes)) => json!(format!("<{} bytes>", bytes.len())),
+            Err(_) => Value::Null,
+        }
+    }
+}
+
+// --------------------------------------------------------------------------- PostgreSQL
+
+pub mod postgres {
+    use super::*;
+    use tokio_postgres::Client;
+
+    async fn client(connection: &Connection, database: &str) -> Result<Client, crate::ApiError> {
+        let password = connection.password.clone().unwrap_or_default();
+        let mut config = tokio_postgres::Config::new();
+        config
+            .host(&connection.host)
+            .port(connection.port as u16)
+            .user(&connection.user)
+            .dbname(database)
+            .application_name("dbdesk-rust");
+        if !password.is_empty() {
+            config.password(&password);
+        }
+        config.connect_timeout(std::time::Duration::from_secs(10));
+        let (client, task) = config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(|error| internal("PostgreSQL", error))?;
+        tokio::spawn(async move {
+            let _ = task.await;
+        });
+        client
+            .batch_execute("SET default_transaction_read_only = on")
+            .await
+            .map_err(|error| internal("PostgreSQL", error))?;
+        Ok(client)
+    }
+
+    pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOut>, crate::ApiError> {
+        let client = client(connection, database).await?;
+        let rows = client
+            .query(
+                "SELECT n.nspname AS schema, c.relname AS name, \
+                    CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
+                    GREATEST(c.reltuples, 0)::bigint \
+                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r','p','v','m','f') \
+                   AND n.nspname NOT IN ('pg_catalog','information_schema') \
+                 ORDER BY 1, 2",
+                &[],
+            )
+            .await
+            .map_err(|error| internal("PostgreSQL", error))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| TableOut {
+                schema: row.get(0),
+                name: row.get(1),
+                kind: row.get(2),
+                est_rows: row.get(3),
+            })
+            .collect())
+    }
+
+    pub async fn columns(
+        connection: &Connection,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        let client = client(connection, database).await?;
+        let rows = client
+            .query(
+                "SELECT a.attname, format_type(a.atttypid, a.atttypmod) \
+                 FROM pg_attribute a \
+                 JOIN pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
+                 ORDER BY a.attnum",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|error| internal("PostgreSQL", error))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ColumnOut { name: row.get(0), kind: row.get(1) })
+            .collect())
+    }
+
+    pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+        let mut sql = format!("SELECT * FROM {}.{}", quote_double(query.schema), quote_double(query.table));
+        if !query.order_by.is_empty() {
+            sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {}", query.limit + 1, query.offset));
+        self::query(connection, query.database, &sql, query.limit).await
+    }
+
+    /// One `to_json` per row instead of a decode arm per type: the server formats its own values, so
+    /// `numeric`, `timestamptz`, arrays and `jsonb` arrive as themselves instead of a quiet NULL.
+    pub async fn query(connection: &Connection, database: &str, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        let client = client(connection, database).await?;
+        let prepared = client.prepare(sql).await.map_err(|error| internal("PostgreSQL", error))?;
+        let columns: Vec<ColumnOut> = prepared
+            .columns()
+            .iter()
+            .map(|column| ColumnOut {
+                name: column.name().to_string(),
+                kind: column.type_().name().to_string(),
+            })
+            .collect();
+        let wrapped = format!("SELECT to_json(t) AS dbdesk_row FROM ({sql}) t LIMIT {}", limit + 1);
+        let rows = client
+            .query(&wrapped, &[])
+            .await
+            .map_err(|error| internal("PostgreSQL", error))?;
+        let truncated = rows.len() as i64 > limit;
+        let mut out = Vec::new();
+        for row in rows.iter().take(limit as usize) {
+            let value: Value = row.try_get(0).map_err(|error| internal("PostgreSQL", error))?;
+            let mut values = Vec::with_capacity(columns.len());
+            match value {
+                Value::Object(map) => {
+                    for column in &columns {
+                        values.push(map.get(&column.name).cloned().unwrap_or(Value::Null));
+                    }
+                }
+                other => values.push(other),
+            }
+            out.push(values);
+        }
+        Ok(Page { columns, rows: out, truncated })
+    }
+}
+
+// --------------------------------------------------------------------------- MySQL / MariaDB
+
+pub mod mysql {
+    use super::*;
+    use mysql_async::prelude::*;
+
+    async fn pool(connection: &Connection, database: &str) -> Result<mysql_async::Pool, crate::ApiError> {
+        let opts = mysql_async::OptsBuilder::default()
+            .ip_or_hostname(connection.host.clone())
+            .tcp_port(connection.port as u16)
+            .user(Some(connection.user.clone()))
+            .pass(connection.password.clone())
+            .db_name(Some(database.to_string()))
+            .prefer_socket(false);
+        Ok(mysql_async::Pool::new(opts))
+    }
+
+    async fn run(
+        connection: &Connection,
+        database: &str,
+        sql: &str,
+        params: Option<mysql_async::Params>,
+        limit: i64,
+    ) -> Result<Page, crate::ApiError> {
+        let pool = pool(connection, database).await?;
+        let mut conn = pool.get_conn().await.map_err(|error| internal("MySQL", error))?;
+        // read-only at the session level too: a stray statement must not be able to write
+        conn.query_drop("SET SESSION TRANSACTION READ ONLY")
+            .await
+            .map_err(|error| internal("MySQL", error))?;
+        // one protocol path for both shapes: `exec_iter` with empty params is the same round trip
+        let params = params.unwrap_or(mysql_async::Params::Empty);
+        let result = conn
+            .exec_iter(sql, params)
+            .await
+            .map_err(|error| internal("MySQL", error))?;
+        let columns: Vec<ColumnOut> = result
+            .columns()
+            .as_ref()
+            .map(|columns| {
+                columns
+                    .iter()
+                    .map(|column| ColumnOut {
+                        name: column.name_str().to_string(),
+                        kind: format!("{:?}", column.column_type()).to_lowercase(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let width = columns.len();
+        let mut page: Vec<mysql_async::Row> = result
+            .collect_and_drop::<mysql_async::Row>()
+            .await
+            .map_err(|error| internal("MySQL", error))?;
+        let truncated = page.len() as i64 > limit;
+        page.truncate(limit as usize);
+        let rows: Vec<Vec<Value>> = page
+            .iter()
+            .map(|row| (0..width).map(|index| mysql_cell(row, index)).collect())
+            .collect();
+        drop(conn);
+        pool.disconnect().await.map_err(|error| internal("MySQL", error))?;
+        Ok(Page { columns, rows, truncated })
+    }
+
+    pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOut>, crate::ApiError> {
+        let sql = "SELECT table_schema, table_name, \
+                CASE table_type WHEN 'VIEW' THEN 'view' ELSE 'table' END AS kind, \
+                COALESCE(table_rows, 0) \
+             FROM information_schema.tables \
+             WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys') \
+             ORDER BY 1, 2";
+        let page = run(connection, database, sql, None, MAX_ROWS).await?;
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|row| TableOut {
+                schema: text_at(&row, 0),
+                name: text_at(&row, 1),
+                kind: text_at(&row, 2),
+                est_rows: row.get(3).and_then(|value| match value {
+                    Value::Number(number) => number.as_i64(),
+                    _ => None,
+                }).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    pub async fn columns(
+        connection: &Connection,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        let sql = "SELECT column_name, column_type FROM information_schema.columns \
+             WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position";
+        let params = mysql_async::Params::Positional(vec![schema.into(), table.into()]);
+        let page = run(connection, database, sql, Some(params), MAX_ROWS).await?;
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|row| ColumnOut { name: text_at(&row, 0), kind: text_at(&row, 1) })
+            .collect())
+    }
+
+    pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+        let mut sql = format!("SELECT * FROM {}.{}", quote_backtick(query.schema), quote_backtick(query.table));
+        if !query.order_by.is_empty() {
+            sql.push_str(&format!(" ORDER BY {} {}", quote_backtick(query.order_by), direction(query.order_dir)));
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {}", query.limit + 1, query.offset));
+        let mut page = run(connection, query.database, &sql, None, query.limit).await?;
+        if page.columns.is_empty() {
+            page.columns = columns(connection, query.database, query.schema, query.table).await?;
+        }
+        Ok(page)
+    }
+
+    pub async fn query(connection: &Connection, database: &str, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        run(connection, database, sql, None, limit).await
+    }
+
+    fn text_at(row: &Vec<Value>, index: usize) -> String {
+        match row.get(index) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
+    }
+
+    fn mysql_cell(row: &mysql_async::Row, index: usize) -> Value {
+        use mysql_async::Value as My;
+        match row.as_ref(index) {
+            None => Value::Null,
+            Some(My::NULL) => Value::Null,
+            Some(My::Int(number)) => json!(number),
+            Some(My::UInt(number)) => json!(number),
+            Some(My::Float(number)) => json!(number),
+            Some(My::Double(number)) => json!(number),
+            Some(My::Bytes(bytes)) => json!(String::from_utf8_lossy(bytes)),
+            Some(other) => json!(format!("{other:?}")),
+        }
+    }
+}
+
+// --------------------------------------------------------------------------- ClickHouse (HTTP)
+
+pub mod clickhouse {
+    use super::*;
+
+    fn base(connection: &Connection) -> String {
+        let scheme = if connection.ssl() { "https" } else { "http" };
+        format!("{scheme}://{}:{}", connection.host, if connection.port == 0 { 8123 } else { connection.port })
+    }
+
+    /// ClickHouse answers JSON over its HTTP interface; no driver binary, no protocol to reimplement.
+    async fn post(connection: &Connection, database: &str, sql: &str) -> Result<Value, crate::ApiError> {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|error| internal("ClickHouse", error))?;
+        let mut request = client
+            .post(format!("{}?default_format=JSON", base(connection)))
+            .body(sql.to_string());
+        if !database.is_empty() {
+            request = request.query(&[("database", database)]);
+        }
+        if !connection.user.is_empty() {
+            request = request.basic_auth(connection.user.clone(), connection.password.clone());
+        }
+        let response = request.send().await.map_err(|error| internal("ClickHouse", error))?;
+        let status = response.status();
+        let text = response.text().await.map_err(|error| internal("ClickHouse", error))?;
+        if !status.is_success() {
+            return Err(bad_request(format!("ClickHouse: {}", first_line(&text))));
+        }
+        serde_json::from_str(&text).map_err(|error| internal("ClickHouse", error))
+    }
+
+    fn first_line(text: &str) -> String {
+        text.lines().next().unwrap_or("").trim().to_string()
+    }
+
+    fn page_of(value: &Value, limit: i64) -> Page {
+        let columns: Vec<ColumnOut> = value
+            .get("meta")
+            .and_then(Value::as_array)
+            .map(|meta| {
+                meta.iter()
+                    .map(|entry| ColumnOut {
+                        name: entry.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                        kind: entry.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut rows: Vec<Vec<Value>> = value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|data| {
+                data.iter()
+                    .map(|entry| {
+                        columns
+                            .iter()
+                            .map(|column| entry.get(&column.name).cloned().unwrap_or(Value::Null))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let truncated = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        Page { columns, rows, truncated }
+    }
+
+    pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOut>, crate::ApiError> {
+        let sql = "SELECT database AS schema, name, engine AS kind, total_rows AS est_rows \
+             FROM system.tables \
+             WHERE database NOT IN ('system','INFORMATION_SCHEMA','information_schema') \
+             ORDER BY database, name FORMAT JSON";
+        let value = post(connection, database, sql).await?;
+        let page = page_of(&value, MAX_ROWS);
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|row| TableOut {
+                schema: row.first().and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                name: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                kind: row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                est_rows: row.get(3).and_then(Value::as_i64).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    pub async fn columns(
+        connection: &Connection,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        let sql = format!(
+            "SELECT name, type FROM system.columns WHERE database = '{}' AND table = '{}' \
+             ORDER BY position FORMAT JSON",
+            escape(schema),
+            escape(table)
+        );
+        let value = post(connection, database, &sql).await?;
+        Ok(page_of(&value, MAX_ROWS)
+            .rows
+            .into_iter()
+            .map(|row| ColumnOut {
+                name: row.first().and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                kind: row.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            })
+            .collect())
+    }
+
+    pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+        let mut sql = format!("SELECT * FROM {}.{}", quote_backtick(query.schema), quote_backtick(query.table));
+        if !query.order_by.is_empty() {
+            sql.push_str(&format!(" ORDER BY {} {}", quote_backtick(query.order_by), direction(query.order_dir)));
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {} FORMAT JSON", query.limit + 1, query.offset));
+        let value = post(connection, query.database, &sql).await?;
+        let mut page = page_of(&value, query.limit);
+        if page.columns.is_empty() {
+            page.columns = columns(connection, query.database, query.schema, query.table).await?;
+        }
+        Ok(page)
+    }
+
+    pub async fn query(connection: &Connection, database: &str, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        let cleaned = if sql.to_ascii_lowercase().contains("format json") {
+            sql.to_string()
+        } else {
+            format!("{} FORMAT JSON", sql.trim_end_matches(';'))
+        };
+        let value = post(connection, database, &cleaned).await?;
+        Ok(page_of(&value, limit))
+    }
+
+    fn escape(value: &str) -> String {
+        value.replace('\\', "\\\\").replace('\'', "\\'")
+    }
+}

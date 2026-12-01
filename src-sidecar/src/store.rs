@@ -23,6 +23,16 @@ const SECRET_FIELDS: [&str; 6] = [
     "decrypt_key_enc",
 ];
 
+impl Connection {
+    /// Does this connection expect TLS? `require` and the verify-* modes mean yes; `prefer` means try.
+    pub fn ssl(&self) -> bool {
+        matches!(
+            self.sslmode.trim().to_ascii_lowercase().as_str(),
+            "require" | "verify-ca" | "verify-full"
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Connection {
     pub id: String,
@@ -50,6 +60,11 @@ pub struct Connection {
     pub password_enc: String,
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub sslmode: String,
+    #[serde(default)]
+    #[allow(dead_code)] // read once the MCP/HTTP engines arrive in B2
+    pub mcp_dialect: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

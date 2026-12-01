@@ -18,15 +18,28 @@ ROOT = Path(__file__).resolve().parent.parent
 MAIN = (ROOT / "ui" / "src" / "main.jsx").read_text(encoding="utf-8")
 CSS = (ROOT / "ui" / "src" / "app.css").read_text(encoding="utf-8")
 BASE = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
-MACOS = json.loads((ROOT / "src-tauri" / "tauri.macos.conf.json").read_text(encoding="utf-8"))
+MACOS_PATH = ROOT / "src-tauri" / "tauri.macos.conf.json"
+MACOS = json.loads(MACOS_PATH.read_text(encoding="utf-8")) if MACOS_PATH.exists() else None
 
 
 class WindowConfigTest(unittest.TestCase):
-    def test_macos_window_uses_an_overlay_title_bar(self):
-        window = MACOS["app"]["windows"][0]
-        self.assertEqual(window["titleBarStyle"], "Overlay")
-        self.assertTrue(window["hiddenTitle"], "our own band replaces the system title")
-        self.assertIn("trafficLightPosition", window)
+    """The overlay window is what 0.15.4 shipped, and the macOS app quit on launch.
+
+    Only window creation changed between 0.14.0 and 0.15.4, so the band is off until the crash is explained:
+    the file is gone and the UI waits for a flag nothing sets.
+    """
+
+    def test_the_overlay_config_is_not_shipped(self):
+        self.assertFalse(
+            (ROOT / "src-tauri" / "tauri.macos.conf.json").exists(),
+            "a window we have not proven launches is worse than a native frame",
+        )
+
+    def test_the_band_stays_off_until_the_window_is_ours(self):
+        at = MAIN.index("function TitleBar()")
+        block = MAIN[at : at + 1800]
+        self.assertIn("Boolean(window.__DBDESK_OWNS_FRAME__)", block)
+        self.assertNotIn("setShown(packaged && isMacOS())", block)
 
     def test_other_platforms_keep_their_native_frame(self):
         """The macOS overlay must not leak: Windows and Linux still get real window controls."""
@@ -37,6 +50,10 @@ class WindowConfigTest(unittest.TestCase):
         self.assertIn("github.com/wzul/dbdesk-app/releases", BASE["plugins"]["updater"]["endpoints"][0])
 
     def test_traffic_lights_sit_inside_the_band(self):
+        """Kept for the day the overlay comes back: with the band gone, this asserts the file is gone."""
+        if MACOS is None:
+            self.assertFalse(MACOS_PATH.exists(), "no overlay window is shipped")
+            return
         window = MACOS["app"]["windows"][0]
         bar = 40
         self.assertLess(window["trafficLightPosition"]["y"], bar)

@@ -286,8 +286,13 @@ function TitleBar() {
   const [shown, setShown] = useState(false)
 
   useEffect(() => {
+    // 0.15.4 shipped this band with `titleBarStyle: Overlay` and the macOS app quit on launch — the window
+    // config, not the React code, was the only change to window creation since 0.14.0, so it is off until the
+    // crash is explained. With native decorations there is already a title bar; drawing a second one under it
+    // would be a lie about where the window can be grabbed.
     const packaged = typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)
-    setShown(packaged && isMacOS())
+    const ownsFrame = Boolean(window.__DBDESK_OWNS_FRAME__)
+    setShown(packaged && ownsFrame && isMacOS())
   }, [])
 
   const zoom = () => {
