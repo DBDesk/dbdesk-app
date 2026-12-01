@@ -131,6 +131,15 @@ pub fn quote_double(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// `schema.table`, or just `table` when the caller named no schema — `""."t"` is not a table name in any engine.
+pub fn target(schema: &str, table: &str, quote: Quote) -> String {
+    if schema.is_empty() {
+        quote.of(table)
+    } else {
+        format!("{}.{}", quote.of(schema), quote.of(table))
+    }
+}
+
 pub fn quote_backtick(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
@@ -303,7 +312,7 @@ pub mod duckdb_kind {
     }
 
     pub fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
-        let mut sql = format!("SELECT * FROM {}.{}", quote_double(query.schema), quote_double(query.table));
+        let mut sql = format!("SELECT * FROM {}", target(query.schema, query.table, Quote::Double));
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
         }
@@ -486,7 +495,11 @@ pub mod sqlite {
     fn open(connection: &Connection) -> Result<rusqlite::Connection, crate::ApiError> {
         let db = rusqlite::Connection::open_with_flags(
             &connection.dbname,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+            if connection.readonly {
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI
+            },
         )
         .map_err(|error| internal("SQLite", error))?;
         db.busy_timeout(std::time::Duration::from_secs(5))
@@ -535,7 +548,7 @@ pub mod sqlite {
 
     pub fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
         let db = open(connection)?;
-        let target = format!("{}.{}", quote_double(query.schema), quote_double(query.table));
+        let target = target(query.schema, query.table, Quote::Double);
         let mut sql = format!("SELECT * FROM {target}");
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));

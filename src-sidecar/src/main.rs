@@ -13,11 +13,12 @@
 mod engine;
 mod gateway;
 mod store;
+mod transfer;
 
 use std::time::Instant;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -151,6 +152,7 @@ struct RowsBody {
     connection_id: String,
     #[serde(default)]
     database: String,
+    #[serde(default)]
     schema: String,
     table: String,
     #[serde(default)]
@@ -164,11 +166,13 @@ struct RowsBody {
 }
 
 async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<Value> {
-    if body.schema.is_empty() || body.table.is_empty() {
-        return Err(bad_request("schema and table are required"));
+    if body.table.is_empty() {
+        return Err(bad_request("table is required"));
     }
     let connection = app.store.connection(&body.connection_id).map_err(internal)?;
     let database = database_of(&connection, &body.database);
+    // no schema named: use the one this engine puts a bare table name in
+    let schema = default_schema(&connection, &body.schema);
     let limit = body.limit.unwrap_or(100).clamp(1, engine::MAX_ROWS);
     let offset = body.offset.unwrap_or(0).max(0);
     let started = Instant::now();
@@ -176,7 +180,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
         &connection,
         &RowQuery {
             database: &database,
-            schema: &body.schema,
+            schema: &schema,
             table: &body.table,
             limit,
             offset,
@@ -193,6 +197,175 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
         "limit": limit,
         "duration_ms": started.elapsed().as_millis() as u64,
     })))
+}
+
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    connection_id: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    table: String,
+    #[serde(default)]
+    sql: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `GET /api/export` — the rows the grid is showing, as a file someone can open.
+async fn export(State(app): State<App>, Query(query): Query<ExportQuery>) -> Response {
+    match export_body(&app, query).await {
+        Ok((body, format)) => (
+            [
+                (header::CONTENT_TYPE, format.content_type()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    Box::leak(
+                        format!("attachment; filename=\"dbdesk-export.{}\"", format.extension())
+                            .into_boxed_str(),
+                    ) as &'static str,
+                ),
+            ],
+            body,
+        )
+            .into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer::Format), ApiError> {
+    let format = transfer::Format::parse(query.format.as_deref().unwrap_or("csv"))
+        .ok_or_else(|| bad_request("format must be csv, json or sql"))?;
+    let connection = app.store.connection(&query.connection_id).map_err(internal)?;
+    let database = database_of(&connection, &query.database);
+    let limit = query.limit.unwrap_or(10_000).clamp(1, 1_000_000);
+    let page = if query.sql.trim().is_empty() {
+        if query.table.is_empty() {
+            return Err(bad_request("either sql or table is required"));
+        }
+        let schema = default_schema(&connection, &query.schema);
+        engine::rows(
+            &connection,
+            &RowQuery {
+                database: &database,
+                schema: &schema,
+                table: &query.table,
+                limit,
+                offset: 0,
+                order_by: "",
+                order_dir: "",
+            },
+        )
+        .await?
+    } else {
+        engine::run(&connection, &database, query.sql.trim(), limit).await?
+    };
+    let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
+    let body = match format {
+        transfer::Format::Csv => transfer::to_csv(&names, &page.rows),
+        transfer::Format::Json => transfer::to_json(&names, &page.rows),
+        transfer::Format::Sql => {
+            let schema = default_schema(&connection, &query.schema);
+            let table = if query.table.is_empty() { "exported".to_string() } else { query.table.clone() };
+            transfer::to_sql(&qualified(&schema, &table), &names, &page.rows, 250)
+        }
+    };
+    Ok((body, format))
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    connection_id: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    schema: String,
+    table: String,
+    #[serde(default)]
+    format: Option<String>,
+    text: String,
+    /// False by default: an import that runs without saying so is how a table gets filled twice.
+    #[serde(default)]
+    commit: bool,
+}
+
+/// `POST /api/import` — CSV in; the statements are built first, and only run when `commit` is true.
+async fn import(State(app): State<App>, Json(body): Json<ImportBody>) -> Api<Value> {
+    let format = transfer::Format::parse(body.format.as_deref().unwrap_or("csv"))
+        .ok_or_else(|| bad_request("format must be csv"))?;
+    if format != transfer::Format::Csv {
+        return Err(bad_request("only CSV import is supported"));
+    }
+    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let parsed = transfer::parse_csv(&body.text).map_err(bad_request)?;
+    let database = database_of(&connection, &body.database);
+    let schema = default_schema(&connection, &body.schema);
+    let target = qualified(&schema, &body.table);
+    const BATCH: usize = 250;
+    let statements = transfer::csv_to_sql(&target, &parsed, BATCH);
+    let batches = statements.matches("INSERT INTO").count();
+    if !body.commit {
+        return Ok(Json(json!({
+            "dry_run": true,
+            "columns": parsed.columns,
+            "rows": parsed.rows.len(),
+            "batches": batches,
+            "preview": statements.chars().take(600).collect::<String>(),
+        })));
+    }
+    if connection.readonly {
+        return Err(bad_request(format!(
+            "{} is a read-only connection: nothing was written",
+            connection.name
+        )));
+    }
+    let started = Instant::now();
+    let mut written = 0usize;
+    for statement in statements.split_inclusive(";\n") {
+        let trimmed = statement.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        engine::run(&connection, &database, trimmed, 0).await?;
+        written += 1;
+    }
+    Ok(Json(json!({
+        "dry_run": false,
+        "rows": parsed.rows.len(),
+        "batches": written,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    })))
+}
+
+/// The schema a bare table name lives in, when the caller did not name one.
+fn default_schema(connection: &Connection, requested: &str) -> String {
+    if !requested.is_empty() {
+        return requested.to_string();
+    }
+    match connection.kind.as_str() {
+        "postgres" => "public".to_string(),
+        "sqlite" => "main".to_string(),
+        "duckdb" => "main".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A table name the way its engine wants it written.
+fn qualified(schema: &str, table: &str) -> String {
+    if schema.is_empty() {
+        format!("\"{}\"", table.replace('"', "\"\""))
+    } else {
+        format!(
+            "\"{}\".\"{}\"",
+            schema.replace('"', "\"\""),
+            table.replace('"', "\"\"")
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -267,6 +440,8 @@ async fn main() {
         .route("/api/connections/{id}/columns", get(columns))
         .route("/api/table/rows", post(table_rows))
         .route("/api/query", post(run_query))
+        .route("/api/export", get(export))
+        .route("/api/import", post(import))
         .with_state(app);
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(address).await {
