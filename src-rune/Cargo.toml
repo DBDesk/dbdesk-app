@@ -8,6 +8,9 @@ description = "DB Desk desktop UI, drawn with Rune instead of a webview"
 # Rune is pre-release and publishes no crate: pin the dev rev we built and verified.
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3", features = ["tooling"] }
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3" }
