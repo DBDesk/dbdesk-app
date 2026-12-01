@@ -11,12 +11,13 @@
 #![forbid(unsafe_code)]
 
 mod ai;
+mod approvals;
 mod engine;
 mod gateway;
 mod store;
 mod transfer;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -85,6 +86,8 @@ type Api<T> = Result<Json<T>, ApiError>;
 
 #[derive(Clone)]
 struct App {
+    /// Approvals live in memory: an approval should not survive the process that granted it.
+    approvals: std::sync::Arc<approvals::Approvals>,
     store: Store,
 }
 
@@ -368,6 +371,102 @@ async fn ai_ask(State(app): State<App>, Json(body): Json<AiAskBody>) -> Api<Valu
     })))
 }
 
+
+#[derive(Deserialize)]
+struct WriteBody {
+    connection_id: String,
+    #[serde(default)]
+    database: String,
+    sql: String,
+    /// The token from `POST /api/approvals`. Without it a write does not happen.
+    approval: String,
+}
+
+#[derive(Deserialize)]
+struct ApprovalBody {
+    connection_id: String,
+    sql: String,
+    /// Seconds the approval stays usable; a write asked for now is approved for now.
+    #[serde(default)]
+    ttl: Option<u64>,
+}
+
+/// `POST /api/approvals` — the human half of a write: it names one statement and hands back a token.
+async fn approve(State(app): State<App>, Json(body): Json<ApprovalBody>) -> Api<Value> {
+    let statement = body.sql.trim().trim_end_matches(';').to_string();
+    if statement.is_empty() {
+        return Err(bad_request("sql is required"));
+    }
+    if body.connection_id.is_empty() {
+        return Err(bad_request("connection_id is required"));
+    }
+    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    if connection.readonly {
+        return Err(bad_request(format!(
+            "{} is a read-only connection: there is nothing to approve",
+            connection.name
+        )));
+    }
+    let ttl = Duration::from_secs(body.ttl.unwrap_or(300).clamp(5, 3_600));
+    let approval = app.approvals.issue(&body.connection_id, &statement, ttl);
+    Ok(Json(json!({
+        "token": approval.token,
+        "digest": approval.digest,
+        "expires_at": approval.expires_at,
+        "ttl": ttl.as_secs(),
+    })))
+}
+
+/// `POST /api/write` — the approved statement, once, logged either way.
+async fn run_write(State(app): State<App>, Json(body): Json<WriteBody>) -> Api<Value> {
+    let statement = body.sql.trim().trim_end_matches(';').to_string();
+    if statement.is_empty() {
+        return Err(bad_request("sql is required"));
+    }
+    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let audit_path = app.store.data_dir().join("audit.log");
+    if connection.readonly {
+        let _ = approvals::audit(
+            &audit_path,
+            approvals::audit_entry(&body.connection_id, &statement, "refused-read-only", None, ""),
+        );
+        return Err(bad_request(format!(
+            "{} is a read-only connection: nothing was written",
+            connection.name
+        )));
+    }
+    if let Err(reason) = app.approvals.claim(&body.approval, &body.connection_id, &statement) {
+        let _ = approvals::audit(
+            &audit_path,
+            approvals::audit_entry(&body.connection_id, &statement, "refused-no-approval", None, &reason),
+        );
+        return Err(bad_request(reason));
+    }
+    let database = database_of(&connection, &body.database);
+    let started = Instant::now();
+    match engine::run(&connection, &database, &statement, 0).await {
+        Ok(page) => {
+            let _ = approvals::audit(
+                &audit_path,
+                approvals::audit_entry(&body.connection_id, &statement, "written", Some(0), ""),
+            );
+            Ok(Json(json!({
+                "ok": true,
+                "columns": page.columns,
+                "rows": page.rows,
+                "duration_ms": started.elapsed().as_millis() as u64,
+            })))
+        }
+        Err(error) => {
+            let _ = approvals::audit(
+                &audit_path,
+                approvals::audit_entry(&body.connection_id, &statement, "failed", None, &error.1),
+            );
+            Err(error)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ExportQuery {
     connection_id: String,
@@ -600,7 +699,10 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let app = App { store };
+    let app = App {
+        store,
+        approvals: std::sync::Arc::new(approvals::Approvals::default()),
+    };
     let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/connections", get(connections))
@@ -613,6 +715,8 @@ async fn main() {
         .route("/api/ai/config", get(ai_config).post(ai_config_save))
         .route("/api/ai/models", post(ai_models))
         .route("/api/ai/sql", post(ai_ask))
+        .route("/api/approvals", post(approve))
+        .route("/api/write", post(run_write))
         .with_state(app);
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(address).await {

@@ -24,6 +24,8 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # SQL Server speaks TDS, nothing else; `rustls` keeps the TLS stack in-tree
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls"] }
 tokio-util = { version = "0.7", features = ["compat"] }
+# the fingerprint an approval is bound to
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
