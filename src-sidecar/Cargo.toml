@@ -21,6 +21,9 @@ duckdb = { version = "1", features = ["bundled"] }
 # DuckDB hands back decimals and timestamps as raw numbers; chrono turns the timestamps into the strings the
 # database itself prints
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# SQL Server speaks TDS, nothing else; `rustls` keeps the TLS stack in-tree
+tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 
 [dev-dependencies]
 tempfile = "3"

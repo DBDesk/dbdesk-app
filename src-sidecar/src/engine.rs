@@ -13,7 +13,7 @@ use crate::{ColumnOut, Page, TableOut, bad_request, not_implemented};
 pub const MAX_ROWS: i64 = 200_000;
 
 pub fn supported() -> &'static [&'static str] {
-    &["sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mcp", "http"]
+    &["sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mssql", "mcp", "http"]
 }
 
 // --------------------------------------------------------------------------- dispatch
@@ -25,6 +25,7 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
         "mysql" => mysql::tree(connection, database).await,
         "clickhouse" => clickhouse::tree(connection, database).await,
         "duckdb" => duckdb_kind::tree(connection),
+        "mssql" => mssql::tree(connection).await,
         "mcp" | "http" => gateway_table(connection, database).await,
         other => Err(not_implemented(other)),
     }
@@ -42,6 +43,7 @@ pub async fn columns(
         "mysql" => mysql::columns(connection, database, schema, table).await,
         "clickhouse" => clickhouse::columns(connection, database, schema, table).await,
         "duckdb" => duckdb_kind::columns(connection, schema, table),
+        "mssql" => mssql::columns(connection, schema, table).await,
         "mcp" | "http" => {
             let sql = format!(
                 "SELECT column_name, data_type FROM information_schema.columns \
@@ -80,6 +82,7 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         "mysql" => mysql::rows(connection, query).await,
         "clickhouse" => clickhouse::rows(connection, query).await,
         "duckdb" => duckdb_kind::rows(connection, query),
+        "mssql" => mssql::rows(connection, query).await,
         "mcp" | "http" => {
             let quote = gateway_quote(connection);
             let mut sql = format!(
@@ -104,6 +107,7 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
         "mysql" => mysql::query(connection, database, sql, limit).await,
         "clickhouse" => clickhouse::query(connection, database, sql, limit).await,
         "duckdb" => duckdb_kind::query(connection, sql, limit),
+        "mssql" => mssql::query(connection, sql, limit).await,
         "mcp" | "http" => gateway_run(connection, database, sql, limit).await,
         other => Err(not_implemented(other)),
     }
@@ -138,6 +142,11 @@ pub fn target(schema: &str, table: &str, quote: Quote) -> String {
     } else {
         format!("{}.{}", quote.of(schema), quote.of(table))
     }
+}
+
+/// SQL Server's identifier quotes.
+pub fn quote_bracket(name: &str) -> String {
+    format!("[{}]", name.replace(']', "]]"))
 }
 
 pub fn quote_backtick(name: &str) -> String {
@@ -483,6 +492,234 @@ pub mod duckdb_kind {
             assert_eq!(time_text(TimeUnit::Microsecond, 36_000_000), "00:00:36");
             assert_eq!(time_text(TimeUnit::Microsecond, 3_661_500_000), "01:01:01.500000");
         }
+    }
+}
+
+
+// --------------------------------------------------------------------------- SQL Server
+
+/// SQL Server over TDS, with `FOR JSON PATH` doing the type work.
+///
+/// TDS hands back one strongly-typed value per column, and every type needs its own reader; asking SQL Server
+/// to serialise the result set as JSON instead means one reader, and the dates, decimals and GUIDs arrive as
+/// the text SQL Server itself would print. `serde_json` keeps the key order (`preserve_order`), so the columns
+/// stay in the order the query asked for.
+pub mod mssql {
+    use super::*;
+    use tiberius::{AuthMethod, Client, Config};
+    use tokio::net::TcpStream;
+    use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+
+    async fn connect(connection: &Connection) -> Result<Client<Compat<TcpStream>>, crate::ApiError> {
+        let mut config = Config::new();
+        config.host(&connection.host);
+        config.port(connection.port.clamp(1, 65_535) as u16);
+        config.authentication(AuthMethod::sql_server(
+            &connection.user,
+            connection.password.clone().unwrap_or_default(),
+        ));
+        // a self-signed certificate on a LAN server is the normal case; the connection is still encrypted
+        config.trust_cert();
+        if !connection.database.is_empty() {
+            config.database(&connection.database);
+        }
+        let tcp = TcpStream::connect(config.get_addr())
+            .await
+            .map_err(|error| internal("SQL Server", error))?;
+        tcp.set_nodelay(true).map_err(|error| internal("SQL Server", error))?;
+        Client::connect(config, tcp.compat_write())
+            .await
+            .map_err(|error| internal("SQL Server", error))
+    }
+
+    /// One JSON document per query: `FOR JSON PATH` makes SQL Server the one that formats every type.
+    async fn json_rows(connection: &Connection, sql: &str) -> Result<String, crate::ApiError> {
+        let mut client = connect(connection).await?;
+        let statement = format!("{sql} FOR JSON PATH");
+        let stream = client
+            .simple_query(statement)
+            .await
+            .map_err(|error| internal("SQL Server", error))?;
+        let rows = stream
+            .into_first_result()
+            .await
+            .map_err(|error| internal("SQL Server", error))?;
+        let text = rows
+            .first()
+            .and_then(|row| row.get::<&str, _>(0))
+            .unwrap_or("[]")
+            .to_string();
+        Ok(text)
+    }
+
+    pub fn page_from_json(text: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed == "null" {
+            return Ok(Page { columns: Vec::new(), rows: Vec::new(), truncated: false });
+        }
+        let parsed: Value = serde_json::from_str(trimmed)
+            .map_err(|error| bad_request(format!("SQL Server answered something that is not JSON: {error}")))?;
+        crate::gateway::table_from_value(&parsed, limit)
+    }
+
+    pub async fn tree(connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+        let sql = "SELECT TABLE_SCHEMA AS schema_name, TABLE_NAME AS name, \
+             CASE TABLE_TYPE WHEN 'VIEW' THEN 'view' ELSE 'table' END AS kind, 0 AS est_rows \
+             FROM INFORMATION_SCHEMA.TABLES ORDER BY TABLE_SCHEMA, TABLE_NAME";
+        let page = page_from_json(&json_rows(connection, sql).await?, MAX_ROWS)?;
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|row| TableOut {
+                schema: row.first().map(text_of).unwrap_or_default(),
+                name: row.get(1).map(text_of).unwrap_or_default(),
+                kind: row.get(2).map(text_of).unwrap_or_else(|| "table".into()),
+                est_rows: row.get(3).and_then(Value::as_i64).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    pub async fn columns(
+        connection: &Connection,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        let schema = if schema.is_empty() { "dbo" } else { schema };
+        let sql = format!(
+            "SELECT COLUMN_NAME AS name, DATA_TYPE AS kind FROM INFORMATION_SCHEMA.COLUMNS \
+             WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
+            literal(schema),
+            literal(table)
+        );
+        let page = page_from_json(&json_rows(connection, &sql).await?, MAX_ROWS)?;
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|row| ColumnOut {
+                name: row.first().map(text_of).unwrap_or_default(),
+                kind: row.get(1).map(text_of).unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+        let schema = if query.schema.is_empty() { "dbo" } else { query.schema };
+        let mut sql = format!(
+            "SELECT * FROM {}.{}",
+            quote_bracket(schema),
+            quote_bracket(query.table)
+        );
+        let order = if query.order_by.is_empty() {
+            "(SELECT NULL)".to_string()
+        } else {
+            quote_bracket(query.order_by)
+        };
+        sql.push_str(&format!(
+            " ORDER BY {order} {} OFFSET {} ROWS FETCH NEXT {} ROWS ONLY",
+            direction(query.order_dir),
+            query.offset,
+            query.limit + 1
+        ));
+        let mut page = page_from_json(&json_rows(connection, &sql).await?, query.limit)?;
+        if page.columns.is_empty() {
+            // a page with no rows still has columns; the catalogue knows them
+            page.columns = columns(connection, schema, query.table).await?;
+        } else if page.columns.iter().any(|column| column.kind.is_empty()) {
+            // JSON carries the values, not the declared types: the catalogue has the real ones
+            let catalogue = columns(connection, schema, query.table).await?;
+            for column in page.columns.iter_mut() {
+                if let Some(found) = catalogue.iter().find(|entry| entry.name == column.name) {
+                    column.kind = found.kind.clone();
+                }
+            }
+        }
+        Ok(page)
+    }
+
+    pub async fn query(connection: &Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        // `FOR JSON PATH` cannot follow a subquery that ends in ORDER BY; a plain read does not need one
+        let statement = if reads_only_sql(sql) {
+            sql.to_string()
+        } else {
+            format!("SELECT TOP ({}) * FROM ({sql}) AS dbdesk_page", limit + 1)
+        };
+        let mut page = page_from_json(&json_rows(connection, &statement).await?, limit)?;
+        infer_kinds(&mut page);
+        Ok(page)
+    }
+
+    /// For a query nobody declared a shape for, the values are the best evidence there is.
+    pub fn infer_kinds(page: &mut Page) {
+        for (index, column) in page.columns.iter_mut().enumerate() {
+            if !column.kind.is_empty() {
+                continue;
+            }
+            let first = page.rows.iter().find_map(|row| row.get(index)).filter(|value| !value.is_null());
+            column.kind = match first {
+                Some(Value::Bool(_)) => "bit",
+                Some(Value::Number(number)) if number.is_i64() || number.is_u64() => "int",
+                Some(Value::Number(_)) => "decimal",
+                Some(Value::String(_)) => "text",
+                Some(Value::Array(_)) | Some(Value::Object(_)) => "json",
+                Some(Value::Null) | None => "",
+            }
+            .to_string();
+        }
+    }
+
+    fn reads_only_sql(sql: &str) -> bool {
+        let lower = sql.trim_start().to_ascii_lowercase();
+        lower.starts_with("select") || lower.starts_with("with") || lower.starts_with("exec")
+    }
+}
+
+#[cfg(test)]
+fn mssql_page(text: &str, limit: i64) -> Page {
+    mssql::page_from_json(text, limit).expect("parses")
+}
+
+#[cfg(test)]
+mod mssql_tests {
+    use super::mssql::*;
+    use super::*;
+
+    #[test]
+    fn server_json_becomes_columns_in_the_order_it_was_asked_for() {
+        let text = r#"[{"id":1,"name":"Ali","amount":120.50,"at":"2026-12-01T10:00:00"},{"id":2,"name":"Siti","amount":99.99,"at":"2026-12-01T11:00:00"}]"#;
+        let page = super::mssql_page(text, 10);
+        let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["id", "name", "amount", "at"], "column order is the query's, not a sort");
+        assert_eq!(page.rows[0][0], serde_json::json!(1));
+        assert_eq!(page.rows[1][2], serde_json::json!(99.99));
+    }
+
+    #[test]
+    fn an_empty_result_set_is_an_empty_page_rather_than_an_error() {
+        assert!(super::mssql_page("", 10).rows.is_empty());
+        assert!(super::mssql_page("null", 10).rows.is_empty());
+        assert!(super::mssql_page("[]", 10).rows.is_empty());
+    }
+
+    #[test]
+    fn a_query_without_a_catalogue_still_names_the_shape_of_its_values() {
+        let text = r#"[{"id":1,"amount":12.5,"flag":true,"name":"Ali"}]"#;
+        let mut page = super::mssql_page(text, 10);
+        infer_kinds(&mut page);
+        let kinds: Vec<&str> = page.columns.iter().map(|c| c.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["int", "decimal", "bit", "text"]);
+    }
+
+    #[test]
+    fn an_all_null_column_claims_no_type_rather_than_guessing_one() {
+        let mut page = super::mssql_page(r#"[{"x":null}]"#, 10);
+        infer_kinds(&mut page);
+        assert_eq!(page.columns[0].kind, "");
+    }
+
+    #[test]
+    fn a_limit_that_cut_rows_says_so() {
+        let text = r#"[{"id":1},{"id":2},{"id":3}]"#;
+        assert!(super::mssql_page(text, 2).truncated);
     }
 }
 
