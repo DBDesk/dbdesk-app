@@ -130,7 +130,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                         .child(footer(&t, current)),
                 ),
         )
-        .child(status_bar(s, &t))
+        .child(status_bar(&t))
 }
 
 /// The band Wan asked for: ours, one shade off the content, and the thing you drag.
@@ -354,7 +354,7 @@ fn footer(t: &tok::Theme, table: &'static Table) -> El {
         .child(text("1\u{2013}10").font(type_::LABEL).color(t.text_secondary))
 }
 
-fn status_bar(s: &State, t: &tok::Theme) -> El {
+fn status_bar(t: &tok::Theme) -> El {
     row()
         .w_full()
         .h(24.0)
