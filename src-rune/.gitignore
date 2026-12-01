@@ -1,0 +1,2 @@
+# Rune builds a few GB of artifacts here; they do not belong in git.
+/target
