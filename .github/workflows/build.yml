@@ -258,6 +258,11 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # linuxdeploy ships as an AppImage and mounts itself through FUSE; on a runner without FUSE the
+          # bundle dies as "failed to run linuxdeploy" (it did, on arm64). Extracting instead of mounting is
+          # Tauri's documented answer.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
         run: |
           ARGS=(--bundles deb,rpm,appimage)
           if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
