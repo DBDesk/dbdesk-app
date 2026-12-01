@@ -6047,7 +6047,8 @@ AI_NUMERIC_HINTS = (
 
 
 def _ai_kind_ok(conn: dict[str, Any]) -> bool:
-    return _kind(conn) in AI_KINDS
+    """SQL is the capability, not the transport: an MCP or HTTP gateway with a SQL dialect counts."""
+    return bool(_sql_dialect(conn))
 
 
 def _ai_scope(ids: Any) -> list[dict[str, Any]]:
@@ -7253,7 +7254,7 @@ SQL_COMPLETE_SYSTEM = (
 
 
 def _ai_complete_context(conn: dict[str, Any], database: str, sql: str) -> str:
-    kind = _kind(conn)
+    kind = _sql_dialect(conn) or _kind(conn)
     lines = [f"Dialect: {kind}", f"Database: {database or conn.get('dbname') or ''}"]
     try:
         tables = _tree(conn)
@@ -8033,8 +8034,15 @@ def _export_literal(value: Any, kind: str) -> str:
     return literal(value)
 
 
-def _sql_inserts(conn: dict[str, Any], schema: str, table: str, columns: list[dict[str, Any]], rows: list[list[Any]]) -> str:
-    kind = _kind(conn)
+def _sql_inserts(
+    conn: dict[str, Any],
+    schema: str,
+    table: str,
+    columns: list[dict[str, Any]],
+    rows: list[list[Any]],
+    dialect: str = "",
+) -> str:
+    kind = dialect or _kind(conn)
     quote = {
         "postgres": _ident, "mysql": _my_ident, "clickhouse": _ch_ident, "sqlite": _sqlite_ident,
     }.get(kind, _ident)
@@ -8058,8 +8066,9 @@ async def export_table(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, "schema and table are required")
     if fmt not in ("csv", "json", "sql"):
         raise HTTPException(400, "format must be csv, json or sql")
-    if fmt == "sql" and kind not in ("postgres", "mysql", "clickhouse", "sqlite"):
-        raise HTTPException(400, "SQL export is only available for SQL connections")
+    sql_dialect = _sql_dialect(conn)
+    if fmt == "sql" and not sql_dialect:
+        raise HTTPException(400, "SQL export needs a SQL connection or a gateway with a SQL dialect")
     limit = max(1, min(int(body.get("limit") or 50000), 200000))
     order_by = str(body.get("order_by") or "").strip()
     direction = "DESC" if str(body.get("order_dir") or "").lower() == "desc" else "ASC"
@@ -8084,7 +8093,7 @@ async def export_table(body: dict[str, Any]) -> dict[str, Any]:
         mime = "application/json;charset=utf-8"
         ext = "json"
     else:
-        content = _sql_inserts(conn, schema, table, columns, rows)
+        content = _sql_inserts(conn, schema, table, columns, rows, dialect=sql_dialect)
         mime = "application/sql;charset=utf-8"
         ext = "sql"
     return {
@@ -8144,12 +8153,40 @@ async def connection_functions(conn_id: str, database: str = "") -> dict[str, An
     return {"functions": functions}
 
 
+def _sql_dialect(conn: dict[str, Any]) -> str:
+    """Which SQL this connection actually speaks.
+
+    An MCP or HTTP gateway is still a database — it just reaches it through someone else's tool. That
+    connection records the dialect it speaks (`mcp_dialect` / `http_dialect`), so SQL can be built for it
+    exactly like for a direct connection instead of refusing because the transport is unfamiliar.
+    """
+    kind = _kind(conn)
+    if kind == "mcp":
+        kind = str(conn.get("mcp_dialect") or "postgres")
+    elif kind == "http":
+        kind = str(conn.get("http_dialect") or "postgres")
+    kind = kind.strip().lower()
+    kind = {
+        "mariadb": "mysql",
+        "singlestore": "mysql",
+        "redshift": "postgres",
+        "cockroachdb": "postgres",
+        "greenplum": "postgres",
+    }.get(kind, kind)
+    return kind if kind in ("postgres", "mysql", "clickhouse", "sqlite", "sqlserver", "duckdb") else ""
+
+
 @router.post("/table/sql")
 async def table_sql(body: dict[str, Any]) -> dict[str, Any]:
     conn = _with_db(_connect(str(body.get("connection_id") or "")), body.get("database"))
-    kind = _kind(conn)
-    if kind in ("mcp", "http"):
-        raise HTTPException(400, "SQL generation works on PostgreSQL, MySQL/MariaDB, ClickHouse and SQLite")
+    kind = _sql_dialect(conn)
+    if not kind:
+        raise HTTPException(
+            400,
+            "DB Desk can build SQL for PostgreSQL, MySQL/MariaDB, ClickHouse, SQLite, SQL Server and "
+            "DuckDB — including through an MCP or HTTP gateway. This connection does not say which SQL "
+            "dialect it speaks.",
+        )
     schema = str(body.get("schema") or "")
     table = str(body.get("table") or "")
     if not schema or not table:
@@ -8159,6 +8196,8 @@ async def table_sql(body: dict[str, Any]) -> dict[str, Any]:
         "mysql": _my_ident,
         "clickhouse": _ch_ident,
         "sqlite": _sqlite_ident,
+        "sqlserver": _ms_ident,
+        "duckdb": _ident,
     }[kind]
     filters = [item for item in body.get("filters") or [] if isinstance(item, dict)]
     filters = [

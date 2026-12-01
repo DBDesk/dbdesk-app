@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.26
+
+- An MCP or HTTP connection can now generate SQL, export SQL and use AI autocomplete — as long as it says
+  which SQL dialect it speaks (it already had to, to quote anything). The gates asked "what kind of
+  connection is this?" when the real question was "does it run SQL?". "SQL generation works on PostgreSQL,
+  MySQL/MariaDB, ClickHouse and SQLite" went away with it.
+- The generated SQL is quoted and filtered in the gateway's dialect: `"public"."t"` with ILIKE for a
+  PostgreSQL gateway, backticks with LOWER(CAST(...)) for a MySQL one, positionCaseInsensitiveUTF8 for
+  ClickHouse.
+- Writes are unchanged: dropping tables and inserting rows still need a driver that can commit.
 ## 0.8.25
 
 - A column header no longer claims "unknown type" when the answer is sitting in the column metadata. The
