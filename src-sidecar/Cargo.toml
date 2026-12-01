@@ -16,6 +16,11 @@ rusqlite = { version = "0.37", features = ["bundled", "column_decltype"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 mysql_async = { version = "0.36", default-features = false, features = ["default-rustls"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# B2: DuckDB embeds its engine (bundled), so a .duckdb file opens with no server at all
+duckdb = { version = "1", features = ["bundled"] }
+# DuckDB hands back decimals and timestamps as raw numbers; chrono turns the timestamps into the strings the
+# database itself prints
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"

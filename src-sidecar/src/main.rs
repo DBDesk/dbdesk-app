@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod gateway;
 mod store;
 
 use std::time::Instant;
@@ -43,12 +44,14 @@ pub struct TableOut {
     pub est_rows: i64,
 }
 
+#[derive(Debug)]
 pub struct Page {
     pub columns: Vec<ColumnOut>,
     pub rows: Vec<Vec<Value>>,
     pub truncated: bool,
 }
 
+#[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
@@ -310,6 +313,16 @@ mod tests {
             password: None,
             sslmode: "prefer".into(),
             mcp_dialect: String::new(),
+            mcp_url: String::new(),
+            mcp_tool: String::new(),
+            mcp_sql_arg: String::new(),
+            mcp_extra_args: String::new(),
+            mcp_token_enc: String::new(),
+            http_url: String::new(),
+            http_dialect: String::new(),
+            http_headers_enc: String::new(),
+            http_sql_arg: String::new(),
+            token: None,
         };
         assert_eq!(database_of(&connection, ""), "app");
         assert_eq!(database_of(&connection, "other"), "other");

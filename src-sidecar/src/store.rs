@@ -63,8 +63,28 @@ pub struct Connection {
     #[serde(default)]
     pub sslmode: String,
     #[serde(default)]
-    #[allow(dead_code)] // read once the MCP/HTTP engines arrive in B2
     pub mcp_dialect: String,
+    #[serde(default)]
+    pub mcp_url: String,
+    #[serde(default)]
+    pub mcp_tool: String,
+    #[serde(default)]
+    pub mcp_sql_arg: String,
+    #[serde(default)]
+    pub mcp_extra_args: String,
+    #[serde(default)]
+    pub mcp_token_enc: String,
+    #[serde(default)]
+    pub http_url: String,
+    #[serde(default)]
+    pub http_dialect: String,
+    #[serde(default)]
+    pub http_headers_enc: String,
+    #[serde(default)]
+    pub http_sql_arg: String,
+    /// Not stored: filled in by `Store::connection` so engines never see a sealed secret.
+    #[serde(skip)]
+    pub token: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -144,7 +164,22 @@ impl Store {
         if connection.password.is_none() && !connection.password_enc.is_empty() {
             connection.password = Some(self.decrypt(&connection.password_enc)?);
         }
+        connection.token = self.token(&connection)?;
         Ok(connection)
+    }
+
+    /// A gateway token, unsealed when the store holds one.
+    pub fn token(&self, connection: &Connection) -> Result<Option<String>, String> {
+        let sealed = if !connection.mcp_token_enc.is_empty() {
+            &connection.mcp_token_enc
+        } else {
+            &connection.http_headers_enc
+        };
+        if sealed.is_empty() {
+            return Ok(None);
+        }
+        let plain = self.decrypt(sealed)?;
+        Ok(if plain.is_empty() { None } else { Some(plain) })
     }
 
     pub fn decrypt(&self, token: &str) -> Result<String, String> {

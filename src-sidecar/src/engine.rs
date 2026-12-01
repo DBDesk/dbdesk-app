@@ -13,7 +13,7 @@ use crate::{ColumnOut, Page, TableOut, bad_request, not_implemented};
 pub const MAX_ROWS: i64 = 200_000;
 
 pub fn supported() -> &'static [&'static str] {
-    &["sqlite", "postgres", "mysql", "clickhouse"]
+    &["sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mcp", "http"]
 }
 
 // --------------------------------------------------------------------------- dispatch
@@ -24,6 +24,8 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
         "postgres" => postgres::tree(connection, database).await,
         "mysql" => mysql::tree(connection, database).await,
         "clickhouse" => clickhouse::tree(connection, database).await,
+        "duckdb" => duckdb_kind::tree(connection),
+        "mcp" | "http" => gateway_table(connection, database).await,
         other => Err(not_implemented(other)),
     }
 }
@@ -39,6 +41,24 @@ pub async fn columns(
         "postgres" => postgres::columns(connection, database, schema, table).await,
         "mysql" => mysql::columns(connection, database, schema, table).await,
         "clickhouse" => clickhouse::columns(connection, database, schema, table).await,
+        "duckdb" => duckdb_kind::columns(connection, schema, table),
+        "mcp" | "http" => {
+            let sql = format!(
+                "SELECT column_name, data_type FROM information_schema.columns \
+                 WHERE table_schema = '{}' AND table_name = '{}' ORDER BY ordinal_position",
+                literal(schema),
+                literal(table)
+            );
+            let page = gateway_run(connection, database, &sql, MAX_ROWS).await?;
+            Ok(page
+                .rows
+                .into_iter()
+                .map(|row| ColumnOut {
+                    name: row.first().map(text_of).unwrap_or_default(),
+                    kind: row.get(1).map(text_of).unwrap_or_default(),
+                })
+                .collect::<Vec<_>>())
+        }
         other => Err(not_implemented(other)),
     }
 }
@@ -59,6 +79,20 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         "postgres" => postgres::rows(connection, query).await,
         "mysql" => mysql::rows(connection, query).await,
         "clickhouse" => clickhouse::rows(connection, query).await,
+        "duckdb" => duckdb_kind::rows(connection, query),
+        "mcp" | "http" => {
+            let quote = gateway_quote(connection);
+            let mut sql = format!(
+                "SELECT * FROM {}.{}",
+                quote.of(query.schema),
+                quote.of(query.table)
+            );
+            if !query.order_by.is_empty() {
+                sql.push_str(&format!(" ORDER BY {} {}", quote.of(query.order_by), direction(query.order_dir)));
+            }
+            sql.push_str(&format!(" LIMIT {} OFFSET {}", query.limit + 1, query.offset));
+            gateway_run(connection, query.database, &sql, query.limit).await
+        }
         other => Err(not_implemented(other)),
     }
 }
@@ -69,11 +103,29 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
         "postgres" => postgres::query(connection, database, sql, limit).await,
         "mysql" => mysql::query(connection, database, sql, limit).await,
         "clickhouse" => clickhouse::query(connection, database, sql, limit).await,
+        "duckdb" => duckdb_kind::query(connection, sql, limit),
+        "mcp" | "http" => gateway_run(connection, database, sql, limit).await,
         other => Err(not_implemented(other)),
     }
 }
 
 // --------------------------------------------------------------------------- shared helpers
+
+/// The three quoting styles a SQL dialect needs; gateways ask for one by name.
+#[derive(Clone, Copy)]
+pub enum Quote {
+    Double,
+    Backtick,
+}
+
+impl Quote {
+    pub fn of(self, name: &str) -> String {
+        match self {
+            Quote::Double => quote_double(name),
+            Quote::Backtick => quote_backtick(name),
+        }
+    }
+}
 
 pub fn quote_double(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -89,6 +141,340 @@ pub fn direction(order_dir: &str) -> &'static str {
 
 pub fn internal(kind: &str, error: impl std::fmt::Display) -> crate::ApiError {
     crate::ApiError(StatusCode::BAD_REQUEST, format!("{kind}: {error}"))
+}
+
+// --------------------------------------------------------------------------- gateways (MCP, HTTP)
+
+fn gateway_quote(connection: &Connection) -> Quote {
+    let dialect = if connection.kind == "mcp" { &connection.mcp_dialect } else { &connection.http_dialect };
+    crate::gateway::quote_for(dialect)
+}
+
+fn literal(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+async fn gateway_run(
+    connection: &Connection,
+    database: &str,
+    sql: &str,
+    limit: i64,
+) -> Result<Page, crate::ApiError> {
+    let url = if connection.kind == "mcp" { &connection.mcp_url } else { &connection.http_url };
+    if url.trim().is_empty() {
+        return Err(bad_request(format!(
+            "this {} connection has no URL configured",
+            connection.kind
+        )));
+    }
+    let extra: Option<Value> = if connection.mcp_extra_args.trim().is_empty() {
+        None
+    } else {
+        let parsed: Value = serde_json::from_str(&connection.mcp_extra_args)
+            .map_err(|_| bad_request("MCP extra arguments must be a JSON object"))?;
+        if !parsed.is_object() {
+            return Err(bad_request("MCP extra arguments must be a JSON object"));
+        }
+        Some(parsed)
+    };
+    let gateway = crate::gateway::Gateway {
+        url,
+        tool: if connection.mcp_tool.trim().is_empty() { "query" } else { &connection.mcp_tool },
+        sql_argument: if connection.kind == "mcp" {
+            if connection.mcp_sql_arg.trim().is_empty() { "sql" } else { &connection.mcp_sql_arg }
+        } else if connection.http_sql_arg.trim().is_empty() {
+            "sql"
+        } else {
+            &connection.http_sql_arg
+        },
+        extra: extra.as_ref(),
+        token: connection.token.as_deref(),
+        headers: &[],
+        timeout: std::time::Duration::from_secs(60),
+    };
+    let value = if connection.kind == "mcp" {
+        crate::gateway::mcp_query(&gateway, sql).await?
+    } else {
+        crate::gateway::http_query(&gateway, sql).await?
+    };
+    let mut page = crate::gateway::table_from_value(&value, limit)?;
+    // the gateway may not say what a column holds; its own catalogue did, in the columns route
+    if page.columns.iter().all(|column| column.kind.is_empty()) {
+        let _ = database;
+    }
+    page.rows.truncate(limit as usize);
+    Ok(page)
+}
+
+/// A gateway connection has no catalogue of its own: ask it, in its dialect.
+async fn gateway_table(connection: &Connection, database: &str) -> Result<Vec<TableOut>, crate::ApiError> {
+    let sql = if connection.kind == "mcp" && connection.mcp_dialect.eq_ignore_ascii_case("clickhouse") {
+        "SELECT database AS schema, name, engine AS kind, total_rows AS est_rows \
+         FROM system.tables WHERE database NOT IN ('system') ORDER BY 1, 2"
+            .to_string()
+    } else {
+        "SELECT table_schema AS schema_name, table_name AS name, \
+            CASE table_type WHEN 'VIEW' THEN 'view' ELSE 'table' END AS kind, 0 AS est_rows \
+         FROM information_schema.tables \
+         WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys','pg_catalog') \
+         ORDER BY 1, 2"
+            .to_string()
+    };
+    let page = gateway_run(connection, database, &sql, MAX_ROWS).await?;
+    Ok(page
+        .rows
+        .into_iter()
+        .map(|row| TableOut {
+            schema: row.first().map(text_of).unwrap_or_default(),
+            name: row.get(1).map(text_of).unwrap_or_default(),
+            kind: row.get(2).map(text_of).unwrap_or_else(|| "table".into()),
+            est_rows: row.get(3).and_then(Value::as_i64).unwrap_or(0),
+        })
+        .collect())
+}
+
+// --------------------------------------------------------------------------- DuckDB
+
+pub mod duckdb_kind {
+    use super::*;
+    use duckdb::types::Value as Duck;
+
+    fn open(connection: &Connection) -> Result<duckdb::Connection, crate::ApiError> {
+        // read-only through the config: a database browser must not be able to write by accident
+        let config = duckdb::Config::default()
+            .access_mode(duckdb::AccessMode::ReadOnly)
+            .map_err(|error| internal("DuckDB", error))?;
+        duckdb::Connection::open_with_flags(&connection.dbname, config)
+            .map_err(|error| internal("DuckDB", error))
+    }
+
+    pub fn tree(connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+        let db = open(connection)?;
+        let mut statement = db
+            .prepare(
+                "SELECT table_schema, table_name, table_type FROM information_schema.tables \
+                 WHERE table_schema NOT IN ('information_schema','pg_catalog') ORDER BY 1, 2",
+            )
+            .map_err(|error| internal("DuckDB", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                let schema: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let kind: String = row.get(2)?;
+                Ok(TableOut {
+                    schema,
+                    name,
+                    kind: if kind.to_ascii_lowercase().contains("view") { "view".into() } else { "table".into() },
+                    est_rows: 0,
+                })
+            })
+            .map_err(|error| internal("DuckDB", error))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| internal("DuckDB", error))
+    }
+
+    pub fn columns(connection: &Connection, schema: &str, table: &str) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        let db = open(connection)?;
+        // DuckDB has no schema-qualified PRAGMA; its catalogue view is the documented way in
+        let sql = format!(
+            "SELECT column_name, data_type FROM information_schema.columns \
+             WHERE table_schema = '{}' AND table_name = '{}' ORDER BY ordinal_position",
+            literal(schema),
+            literal(table)
+        );
+        let mut statement = db.prepare(&sql).map_err(|error| internal("DuckDB", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                let name: String = row.get(0)?;
+                let kind: String = row.get(1)?;
+                Ok(ColumnOut { name, kind })
+            })
+            .map_err(|error| internal("DuckDB", error))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| internal("DuckDB", error))
+    }
+
+    pub fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+        let mut sql = format!("SELECT * FROM {}.{}", quote_double(query.schema), quote_double(query.table));
+        if !query.order_by.is_empty() {
+            sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {}", query.limit + 1, query.offset));
+        let mut page = run(&open(connection)?, &sql, query.limit)?;
+        if page.columns.is_empty() {
+            page.columns = columns(connection, query.schema, query.table)?;
+        }
+        Ok(page)
+    }
+
+    pub fn query(connection: &Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        run(&open(connection)?, sql, limit)
+    }
+
+    fn run(db: &duckdb::Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+        let mut statement = db.prepare(sql).map_err(|error| internal("DuckDB", error))?;
+        // DuckDB binds lazily: asking a statement for its columns before it ran is a panic inside the crate,
+        // not an error we can return. Run it, then read the columns off the executed statement.
+        let mut cursor = statement.query([]).map_err(|error| internal("DuckDB", error))?;
+        let executed = cursor.as_ref();
+        let columns: Vec<ColumnOut> = executed
+            .map(|statement| {
+                statement
+                    .column_names()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| ColumnOut {
+                        name: name.to_string(),
+                        kind: format!("{:?}", statement.column_type(index)).to_lowercase(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let width = columns.len();
+        let mut rows = Vec::new();
+        while let Some(row) = cursor.next().map_err(|error| internal("DuckDB", error))? {
+            let mut values = Vec::with_capacity(width);
+            for index in 0..width {
+                let value: Duck = row.get(index).map_err(|error| internal("DuckDB", error))?;
+                values.push(duck_value(value));
+            }
+            rows.push(values);
+            if rows.len() as i64 > limit {
+                break;
+            }
+        }
+        let truncated = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        Ok(Page { columns, rows, truncated })
+    }
+
+    fn duck_value(value: Duck) -> Value {
+        use duckdb::types::Value as D;
+        match value {
+            D::Null => Value::Null,
+            D::Boolean(flag) => json!(flag),
+            D::TinyInt(number) => json!(number),
+            D::SmallInt(number) => json!(number),
+            D::Int(number) => json!(number),
+            D::BigInt(number) => json!(number),
+            D::HugeInt(number) => json!(number),
+            D::UTinyInt(number) => json!(number),
+            D::USmallInt(number) => json!(number),
+            D::UInt(number) => json!(number),
+            D::UBigInt(number) => json!(number),
+            D::Float(number) => json!(number),
+            D::Double(number) => json!(number),
+            D::Text(text) => json!(text),
+            D::Blob(bytes) => json!(format!("<{} bytes>", bytes.len())),
+            // a decimal keeps every digit the database kept: format it, never round it through f64
+            D::Decimal(decimal) => json!(decimal_text(decimal.width(), decimal.scale(), &decimal.value())),
+            D::Timestamp(unit, value) => json!(timestamp_text(unit, value)),
+            D::Date32(days) => json!(date_text(days)),
+            D::Time64(unit, value) => json!(time_text(unit, value)),
+            other => json!(format!("{other:?}")),
+        }
+    }
+
+    fn decimal_text(width: u8, scale: u8, value: &i128) -> String {
+        let _ = width;
+        let negative = *value < 0;
+        let digits = value.unsigned_abs().to_string();
+        let scale = scale as usize;
+        let mut text = if digits.len() > scale {
+            let split = digits.len() - scale;
+            format!("{}.{}", &digits[..split], &digits[split..])
+        } else {
+            format!("0.{}{}", "0".repeat(scale - digits.len()), digits)
+        };
+        if scale == 0 {
+            text = digits;
+        }
+        if negative { format!("-{text}") } else { text }
+    }
+
+    fn timestamp_text(unit: duckdb::types::TimeUnit, value: i64) -> String {
+        use duckdb::types::TimeUnit as U;
+        let (seconds, nanos) = match unit {
+            U::Second => (value, 0),
+            U::Millisecond => (value.div_euclid(1_000), (value.rem_euclid(1_000) * 1_000_000) as u32),
+            U::Microsecond => (value.div_euclid(1_000_000), (value.rem_euclid(1_000_000) * 1_000) as u32),
+            U::Nanosecond => (value.div_euclid(1_000_000_000), value.rem_euclid(1_000_000_000) as u32),
+        };
+        match chrono::DateTime::from_timestamp(seconds, nanos) {
+            Some(moment) => {
+                let base = moment.format("%Y-%m-%d %H:%M:%S").to_string();
+                if nanos == 0 { base } else { format!("{base}.{:06}", nanos / 1_000) }
+            }
+            None => value.to_string(),
+        }
+    }
+
+    fn date_text(days: i32) -> String {
+        match chrono::NaiveDate::from_ymd_opt(1970, 1, 1) {
+            Some(epoch) => (epoch + chrono::Duration::days(days as i64))
+                .format("%Y-%m-%d")
+                .to_string(),
+            None => days.to_string(),
+        }
+    }
+
+    fn time_text(unit: duckdb::types::TimeUnit, value: i64) -> String {
+        use duckdb::types::TimeUnit as U;
+        let micros = match unit {
+            U::Second => value * 1_000_000,
+            U::Millisecond => value * 1_000,
+            U::Microsecond => value,
+            U::Nanosecond => value / 1_000,
+        };
+        let seconds = micros.div_euclid(1_000_000);
+        let fraction = micros.rem_euclid(1_000_000);
+        let text = format!(
+            "{:02}:{:02}:{:02}",
+            seconds / 3_600,
+            (seconds % 3_600) / 60,
+            seconds % 60
+        );
+        if fraction == 0 { text } else { format!("{text}.{fraction:06}") }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use duckdb::types::TimeUnit;
+
+        #[test]
+        fn a_decimal_keeps_the_digits_it_was_stored_with() {
+            assert_eq!(decimal_text(10, 2, &12050), "120.50", "not 120.5, not 120");
+            assert_eq!(decimal_text(10, 2, &9999), "99.99");
+            assert_eq!(decimal_text(10, 2, &5), "0.05");
+            assert_eq!(decimal_text(10, 0, &12050), "12050");
+            assert_eq!(decimal_text(10, 2, &-12050), "-120.50");
+        }
+
+        #[test]
+        fn timestamps_read_as_the_database_prints_them() {
+            let micros = 1_796_119_200_000_000;
+            assert_eq!(timestamp_text(TimeUnit::Microsecond, micros), "2026-12-01 10:00:00");
+            assert_eq!(timestamp_text(TimeUnit::Second, 1_796_119_200), "2026-12-01 10:00:00");
+            assert_eq!(timestamp_text(TimeUnit::Millisecond, 1_796_119_200_500), "2026-12-01 10:00:00.500000");
+        }
+
+        #[test]
+        fn dates_and_times_are_not_raw_numbers() {
+            assert_eq!(date_text(0), "1970-01-01");
+            assert_eq!(date_text(20_697), "2026-09-01");
+            assert_eq!(time_text(TimeUnit::Microsecond, 36_000_000), "00:00:36");
+            assert_eq!(time_text(TimeUnit::Microsecond, 3_661_500_000), "01:01:01.500000");
+        }
+    }
 }
 
 // --------------------------------------------------------------------------- SQLite

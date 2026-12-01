@@ -1,0 +1,362 @@
+//! Gateways: a database behind someone else's tool.
+//!
+//! Two kinds of connection reach a database through a service instead of a socket:
+//!
+//! - `mcp` — an MCP server, spoken to with JSON-RPC (`initialize`, then `tools/call`).
+//! - `http` — a plain HTTP endpoint that takes `{"sql": "..."}` and answers with rows.
+//!
+//! Both end in the same place: whatever JSON came back has to become columns and rows. That parsing is the
+//! part worth testing, so it lives in `table_from_value` and the transport stays thin around it.
+
+use serde_json::{Value, json};
+
+use crate::engine::Quote;
+use crate::{ApiError, ColumnOut, Page, bad_request};
+
+fn internal(what: &str, error: impl std::fmt::Display) -> ApiError {
+    crate::ApiError(axum::http::StatusCode::BAD_GATEWAY, format!("{what}: {error}"))
+}
+
+/// A gateway needs quoting rules for the dialect it speaks; the connection records which.
+pub fn quote_for(dialect: &str) -> Quote {
+    match dialect.trim().to_ascii_lowercase().as_str() {
+        "mysql" | "mariadb" | "clickhouse" => Quote::Backtick,
+        _ => Quote::Double,
+    }
+}
+
+// --------------------------------------------------------------------------- JSON → table
+
+/// Turn whatever a gateway answered into columns and rows.
+///
+/// The shapes seen in the wild, in the order they are tried: a table object (`columns` + `rows`), an MCP
+/// result (`structuredContent` / `content` text blocks), a bare array of objects, and an array of arrays.
+pub fn table_from_value(value: &Value, limit: i64) -> Result<Page, ApiError> {
+    let mut page = match value {
+        Value::Object(map) => {
+            if let Some(content) = map.get("structuredContent") {
+                return table_from_value(content, limit);
+            }
+            if let Some(blocks) = map.get("content").and_then(Value::as_array) {
+                let text = blocks
+                    .iter()
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    return table_from_value(&parsed, limit);
+                }
+            }
+            if let Some(rows) = map.get("rows").and_then(Value::as_array) {
+                let columns = map
+                    .get("columns")
+                    .and_then(Value::as_array)
+                    .map(|columns| {
+                        columns
+                            .iter()
+                            .map(|column| ColumnOut {
+                                name: column
+                                    .get("name")
+                                    .or_else(|| column.as_str().map(|_| column))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                                kind: column
+                                    .get("type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                rows_page(columns, rows, limit)
+            } else if let Some(data) = map.get("data").and_then(Value::as_array) {
+                rows_of_objects(data, limit)
+            } else {
+                return Err(bad_request("the gateway answered with no rows"));
+            }
+        }
+        Value::Array(items) => rows_of_objects(items, limit),
+        other => {
+            return Err(bad_request(format!(
+                "the gateway answered with {} instead of rows",
+                type_name(other)
+            )));
+        }
+    };
+    if page.rows.len() as i64 > limit {
+        page.rows.truncate(limit as usize);
+        page.truncated = true;
+    }
+    Ok(page)
+}
+
+fn type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+fn rows_of_objects(items: &[Value], limit: i64) -> Page {
+    let mut names: Vec<String> = Vec::new();
+    for item in items {
+        if let Value::Object(map) = item {
+            for key in map.keys() {
+                if !names.contains(key) {
+                    names.push(key.clone());
+                }
+            }
+        }
+    }
+    let columns: Vec<ColumnOut> = names
+        .iter()
+        .map(|name| ColumnOut { name: name.clone(), kind: String::new() })
+        .collect();
+    let rows: Vec<Vec<Value>> = items
+        .iter()
+        .take(limit as usize)
+        .map(|item| {
+            names
+                .iter()
+                .map(|name| item.get(name).cloned().unwrap_or(Value::Null))
+                .collect()
+        })
+        .collect();
+    let truncated = items.len() as i64 > limit;
+    Page { columns, rows, truncated }
+}
+
+fn rows_page(columns: Vec<ColumnOut>, rows: &[Value], limit: i64) -> Page {
+    let data: Vec<Vec<Value>> = rows
+        .iter()
+        .take(limit as usize)
+        .map(|row| match row {
+            Value::Array(values) => values.clone(),
+            other => vec![other.clone()],
+        })
+        .collect();
+    let truncated = rows.len() as i64 > limit;
+    Page { columns, rows: data, truncated }
+}
+
+// --------------------------------------------------------------------------- transports
+
+pub struct Gateway<'a> {
+    pub url: &'a str,
+    pub tool: &'a str,
+    pub sql_argument: &'a str,
+    pub extra: Option<&'a Value>,
+    pub token: Option<&'a str>,
+    pub headers: &'a [(String, String)],
+    pub timeout: std::time::Duration,
+}
+
+/// Speak MCP: one `initialize`, then `tools/call`, carrying the session id the server hands back.
+pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiError> {
+    let client = reqwest::Client::builder()
+        .timeout(gateway.timeout)
+        .build()
+        .map_err(|error| internal("MCP", error))?;
+    let mut initialize = client
+        .post(gateway.url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "dbdesk", "version": env!("CARGO_PKG_VERSION") },
+            }
+        }));
+    if let Some(token) = gateway.token {
+        initialize = initialize.bearer_auth(token);
+    }
+    for (name, value) in gateway.headers {
+        initialize = initialize.header(name, value);
+    }
+    let response = initialize.send().await.map_err(|error| internal("MCP", error))?;
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let _ = response.text().await;
+
+    let mut arguments = json!({ gateway.sql_argument: sql });
+    if let Some(Value::Object(extra)) = gateway.extra {
+        for (key, value) in extra {
+            arguments[key] = value.clone();
+        }
+    }
+    let mut call = client
+        .post(gateway.url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": "2",
+            "method": "tools/call",
+            "params": { "name": gateway.tool, "arguments": arguments }
+        }));
+    if let Some(token) = gateway.token {
+        call = call.bearer_auth(token);
+    }
+    if let Some(session) = session {
+        call = call.header("mcp-session-id", session);
+    }
+    for (name, value) in gateway.headers {
+        call = call.header(name, value);
+    }
+    let response = call.send().await.map_err(|error| internal("MCP", error))?;
+    let status = response.status();
+    let text = response.text().await.map_err(|error| internal("MCP", error))?;
+    if !status.is_success() {
+        return Err(bad_request(format!("MCP: {}", first_line(&text))));
+    }
+    let envelope: Value = parse_envelope(&text)?;
+    if let Some(error) = envelope.get("error") {
+        return Err(bad_request(format!("MCP: {}", first_line(&error.to_string()))));
+    }
+    let result = envelope.get("result").cloned().unwrap_or(Value::Null);
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        let text = result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        return Err(bad_request(text.chars().take(1000).collect::<String>()));
+    }
+    Ok(result)
+}
+
+/// A plain HTTP gateway: POST `{"sql": ...}` and take the JSON back.
+pub async fn http_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiError> {
+    let client = reqwest::Client::builder()
+        .timeout(gateway.timeout)
+        .build()
+        .map_err(|error| internal("HTTP gateway", error))?;
+    let mut request = client
+        .post(gateway.url)
+        .header("content-type", "application/json")
+        .json(&json!({ gateway.sql_argument: sql }));
+    if let Some(token) = gateway.token {
+        request = request.bearer_auth(token);
+    }
+    for (name, value) in gateway.headers {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.map_err(|error| internal("HTTP gateway", error))?;
+    let status = response.status();
+    let text = response.text().await.map_err(|error| internal("HTTP gateway", error))?;
+    if !status.is_success() {
+        return Err(bad_request(format!("HTTP gateway: {}", first_line(&text))));
+    }
+    parse_envelope(&text)
+}
+
+/// JSON, or an SSE-framed `data:` line, which is what MCP servers stream even when asked for JSON.
+fn parse_envelope(text: &str) -> Result<Value, ApiError> {
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        return Ok(value);
+    }
+    for line in text.lines() {
+        if let Some(payload) = line.strip_prefix("data:") {
+            if let Ok(value) = serde_json::from_str::<Value>(payload.trim()) {
+                return Ok(value);
+            }
+        }
+    }
+    Err(bad_request(format!("the gateway answered something that is not JSON: {}", first_line(text))))
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    line.chars().take(300).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_object_becomes_columns_and_rows() {
+        let value = json!({
+            "columns": [{"name": "id", "type": "int"}, "name"],
+            "rows": [[1, "Ali"], [2, "Siti"]]
+        });
+        let page = table_from_value(&value, 10).expect("table");
+        assert_eq!(page.columns.len(), 2);
+        assert_eq!(page.columns[0].kind, "int");
+        assert_eq!(page.columns[1].name, "name");
+        assert_eq!(page.rows, vec![vec![json!(1), json!("Ali")], vec![json!(2), json!("Siti")]]);
+    }
+
+    #[test]
+    fn an_mcp_result_is_unwrapped_through_structured_content() {
+        let value = json!({
+            "structuredContent": {
+                "columns": [{"name": "n", "type": "bigint"}],
+                "rows": [[200000]]
+            }
+        });
+        let page = table_from_value(&value, 10).expect("table");
+        assert_eq!(page.columns[0].name, "n");
+        assert_eq!(page.rows[0][0], json!(200000));
+    }
+
+    #[test]
+    fn mcp_text_content_holding_json_is_parsed() {
+        let value = json!({
+            "content": [{ "type": "text", "text": "{\"columns\":[{\"name\":\"x\"}],\"rows\":[[7]]}" }]
+        });
+        let page = table_from_value(&value, 10).expect("table");
+        assert_eq!(page.rows[0][0], json!(7));
+    }
+
+    #[test]
+    fn a_bare_array_of_objects_gets_its_columns_from_the_keys() {
+        let value = json!([{ "id": 1, "name": "Ali" }, { "id": 2, "name": "Siti", "extra": true }]);
+        let page = table_from_value(&value, 10).expect("table");
+        assert_eq!(
+            page.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["id", "name", "extra"]
+        );
+        assert_eq!(page.rows[1][2], json!(true), "a field missing from earlier rows still gets a column");
+    }
+
+    #[test]
+    fn limits_are_kept_and_the_cut_is_announced() {
+        let value = json!({ "columns": [{"name": "i"}], "rows": [[1], [2], [3]] });
+        let page = table_from_value(&value, 2).expect("table");
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.truncated);
+    }
+
+    #[test]
+    fn a_non_table_answer_is_refused_with_its_shape() {
+        let error = table_from_value(&json!("not rows"), 10).expect_err("refused");
+        assert!(error.1.contains("a string"), "{}", error.1);
+    }
+
+    #[test]
+    fn sse_framing_is_understood() {
+        let envelope = parse_envelope("event: message\ndata: {\"result\":{\"ok\":true}}\n")
+            .expect("parses");
+        assert_eq!(envelope["result"]["ok"], json!(true));
+    }
+}
