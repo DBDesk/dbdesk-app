@@ -382,7 +382,7 @@ pub mod mysql {
                     .iter()
                     .map(|column| ColumnOut {
                         name: column.name_str().to_string(),
-                        kind: format!("{:?}", column.column_type()).to_lowercase(),
+                        kind: mysql_type(column.column_type()).to_string(),
                     })
                     .collect()
             })
@@ -478,7 +478,51 @@ pub mod mysql {
             Some(My::Float(number)) => json!(number),
             Some(My::Double(number)) => json!(number),
             Some(My::Bytes(bytes)) => json!(String::from_utf8_lossy(bytes)),
-            Some(other) => json!(format!("{other:?}")),
+            // a `datetime` decoded into a tuple would otherwise reach the grid as `Date("...")`
+            Some(My::Date(year, month, day, hour, minute, second, micro)) => json!(format!(
+                "{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}{}",
+                if *micro > 0 { format!(".{micro:06}") } else { String::new() }
+            )),
+            Some(My::Time(negative, days, hours, minutes, seconds, micro)) => json!(format!(
+                "{}{:02}:{:02}:{:02}{}",
+                if *negative { "-" } else { "" },
+                (*days * 24) + *hours as u32,
+                minutes,
+                seconds,
+                if *micro > 0 { format!(".{micro:06}") } else { String::new() }
+            )),
+        }
+    }
+
+    /// The names MySQL itself uses, so a header reads `decimal(8,2)` and not `mysql_type_newdecimal`.
+    fn mysql_type(kind: mysql_async::consts::ColumnType) -> &'static str {
+        use mysql_async::consts::ColumnType as T;
+        match kind {
+            T::MYSQL_TYPE_TINY => "tinyint",
+            T::MYSQL_TYPE_SHORT => "smallint",
+            T::MYSQL_TYPE_LONG => "int",
+            T::MYSQL_TYPE_LONGLONG => "bigint",
+            T::MYSQL_TYPE_INT24 => "mediumint",
+            T::MYSQL_TYPE_FLOAT => "float",
+            T::MYSQL_TYPE_DOUBLE => "double",
+            T::MYSQL_TYPE_NEWDECIMAL | T::MYSQL_TYPE_DECIMAL => "decimal",
+            T::MYSQL_TYPE_DATE | T::MYSQL_TYPE_NEWDATE => "date",
+            T::MYSQL_TYPE_DATETIME | T::MYSQL_TYPE_DATETIME2 => "datetime",
+            T::MYSQL_TYPE_TIMESTAMP | T::MYSQL_TYPE_TIMESTAMP2 => "timestamp",
+            T::MYSQL_TYPE_TIME | T::MYSQL_TYPE_TIME2 => "time",
+            T::MYSQL_TYPE_YEAR => "year",
+            T::MYSQL_TYPE_BIT => "bit",
+            T::MYSQL_TYPE_JSON => "json",
+            T::MYSQL_TYPE_BLOB => "blob",
+            T::MYSQL_TYPE_TINY_BLOB => "tinyblob",
+            T::MYSQL_TYPE_MEDIUM_BLOB => "mediumblob",
+            T::MYSQL_TYPE_LONG_BLOB => "longblob",
+            T::MYSQL_TYPE_VARCHAR | T::MYSQL_TYPE_VAR_STRING => "varchar",
+            T::MYSQL_TYPE_STRING => "char",
+            T::MYSQL_TYPE_ENUM => "enum",
+            T::MYSQL_TYPE_SET => "set",
+            T::MYSQL_TYPE_GEOMETRY => "geometry",
+            _ => "text",
         }
     }
 }
