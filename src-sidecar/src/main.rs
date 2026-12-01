@@ -16,6 +16,7 @@ mod engine;
 mod gateway;
 mod store;
 mod transfer;
+mod tunnel;
 
 use std::time::{Duration, Instant};
 
@@ -88,6 +89,8 @@ type Api<T> = Result<Json<T>, ApiError>;
 struct App {
     /// Approvals live in memory: an approval should not survive the process that granted it.
     approvals: std::sync::Arc<approvals::Approvals>,
+    /// Open SSH forwards, by connection id. A tunnel is a thing that is running, so it lives here, not on disk.
+    tunnels: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, u16>>>,
     store: Store,
 }
 
@@ -114,7 +117,7 @@ struct TreeQuery {
 }
 
 async fn tree(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TreeQuery>) -> Api<Value> {
-    let connection = app.store.connection(&id).map_err(internal)?;
+    let connection = connectable(&app, &id).await?;
     let database = database_of(&connection, &query.database);
     let tables = engine::tree(&connection, &database).await?;
     let mut order: Vec<String> = Vec::new();
@@ -145,7 +148,7 @@ struct ColumnsQuery {
 }
 
 async fn columns(State(app): State<App>, Path(id): Path<String>, Query(query): Query<ColumnsQuery>) -> Api<Value> {
-    let connection = app.store.connection(&id).map_err(internal)?;
+    let connection = connectable(&app, &id).await?;
     let database = database_of(&connection, &query.database);
     let columns = engine::columns(&connection, &database, &query.schema, &query.table).await?;
     Ok(Json(json!({ "columns": columns })))
@@ -173,7 +176,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
     if body.table.is_empty() {
         return Err(bad_request("table is required"));
     }
-    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let connection = connectable(&app, &body.connection_id).await?;
     let database = database_of(&connection, &body.database);
     // no schema named: use the one this engine puts a bare table name in
     let schema = default_schema(&connection, &body.schema);
@@ -372,6 +375,55 @@ async fn ai_ask(State(app): State<App>, Json(body): Json<AiAskBody>) -> Api<Valu
 }
 
 
+
+#[derive(Deserialize)]
+struct TunnelBody {
+    connection_id: String,
+}
+
+/// `POST /api/tunnel` — log in to the bastion, forward a loopback port, and remember which connection it
+/// belongs to. Later calls for that connection are sent to the forward instead of the real address.
+async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Api<Value> {
+    let connection = connectable(&app, &body.connection_id).await?;
+    if connection.ssh_host.trim().is_empty() {
+        return Err(bad_request(format!(
+            "{} has no SSH bastion configured",
+            connection.name
+        )));
+    }
+    let started = Instant::now();
+    let tunnel = tunnel::open(tunnel::Bastion {
+        host: connection.ssh_host.clone(),
+        port: if connection.ssh_port == 0 { 22 } else { connection.ssh_port },
+        user: connection.ssh_user.clone(),
+        password: connection.ssh_password.clone().unwrap_or_default(),
+        target_host: connection.host.clone(),
+        target_port: connection.port.clamp(1, 65_535) as u16,
+    })
+    .await?;
+    let port = tunnel.port;
+    let answers = tunnel::reachable(port).await;
+    app.tunnels.lock().await.insert(body.connection_id.clone(), port);
+    // the accept loop runs until the process ends; dropping the join handle detaches it rather than killing it
+    let task = tunnel.task;
+    drop(task);
+    Ok(Json(json!({
+        "port": port,
+        "listening": answers,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    })))
+}
+
+/// The connection as it should be reached right now: through the forward when one is open.
+async fn connectable(app: &App, id: &str) -> Result<Connection, ApiError> {
+    let mut connection = app.store.connection(id).map_err(internal)?;
+    if let Some(port) = app.tunnels.lock().await.get(id).copied() {
+        connection.host = "127.0.0.1".to_string();
+        connection.port = i64::from(port);
+    }
+    Ok(connection)
+}
+
 #[derive(Deserialize)]
 struct WriteBody {
     connection_id: String,
@@ -400,7 +452,7 @@ async fn approve(State(app): State<App>, Json(body): Json<ApprovalBody>) -> Api<
     if body.connection_id.is_empty() {
         return Err(bad_request("connection_id is required"));
     }
-    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let connection = connectable(&app, &body.connection_id).await?;
     if connection.readonly {
         return Err(bad_request(format!(
             "{} is a read-only connection: there is nothing to approve",
@@ -423,7 +475,7 @@ async fn run_write(State(app): State<App>, Json(body): Json<WriteBody>) -> Api<V
     if statement.is_empty() {
         return Err(bad_request("sql is required"));
     }
-    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let connection = connectable(&app, &body.connection_id).await?;
     let audit_path = app.store.data_dir().join("audit.log");
     if connection.readonly {
         let _ = approvals::audit(
@@ -508,7 +560,7 @@ async fn export(State(app): State<App>, Query(query): Query<ExportQuery>) -> Res
 async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer::Format), ApiError> {
     let format = transfer::Format::parse(query.format.as_deref().unwrap_or("csv"))
         .ok_or_else(|| bad_request("format must be csv, json or sql"))?;
-    let connection = app.store.connection(&query.connection_id).map_err(internal)?;
+    let connection = connectable(app, &query.connection_id).await?;
     let database = database_of(&connection, &query.database);
     let limit = query.limit.unwrap_or(10_000).clamp(1, 1_000_000);
     let page = if query.sql.trim().is_empty() {
@@ -568,7 +620,7 @@ async fn import(State(app): State<App>, Json(body): Json<ImportBody>) -> Api<Val
     if format != transfer::Format::Csv {
         return Err(bad_request("only CSV import is supported"));
     }
-    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let connection = connectable(&app, &body.connection_id).await?;
     let parsed = transfer::parse_csv(&body.text).map_err(bad_request)?;
     let database = database_of(&connection, &body.database);
     let schema = default_schema(&connection, &body.schema);
@@ -655,7 +707,7 @@ async fn run_query(State(app): State<App>, Json(body): Json<QueryBody>) -> Api<V
             "the Rust backend runs read-only SQL in this phase; writes still go through the Python sidecar",
         ));
     }
-    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let connection = connectable(&app, &body.connection_id).await?;
     let database = database_of(&connection, &body.database);
     let limit = body.limit.unwrap_or(1000).clamp(1, engine::MAX_ROWS);
     let started = Instant::now();
@@ -702,6 +754,7 @@ async fn main() {
     let app = App {
         store,
         approvals: std::sync::Arc::new(approvals::Approvals::default()),
+        tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let router = Router::new()
         .route("/api/health", get(health))
@@ -717,6 +770,7 @@ async fn main() {
         .route("/api/ai/sql", post(ai_ask))
         .route("/api/approvals", post(approve))
         .route("/api/write", post(run_write))
+        .route("/api/tunnel", post(open_tunnel))
         .with_state(app);
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(address).await {
@@ -772,6 +826,11 @@ mod tests {
             http_dialect: String::new(),
             http_headers_enc: String::new(),
             http_sql_arg: String::new(),
+            ssh_host: String::new(),
+            ssh_port: 0,
+            ssh_user: String::new(),
+            ssh_password_enc: String::new(),
+            ssh_password: None,
             token: None,
         };
         assert_eq!(database_of(&connection, ""), "app");

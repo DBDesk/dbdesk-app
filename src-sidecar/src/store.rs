@@ -82,6 +82,18 @@ pub struct Connection {
     pub http_headers_enc: String,
     #[serde(default)]
     pub http_sql_arg: String,
+    /// The bastion in front of the database, when there is one. Empty means "connect directly".
+    #[serde(default)]
+    pub ssh_host: String,
+    #[serde(default)]
+    pub ssh_port: u16,
+    #[serde(default)]
+    pub ssh_user: String,
+    #[serde(default)]
+    pub ssh_password_enc: String,
+    /// Same contract as `password`: plain only when the file holds it unsealed, `_enc` otherwise.
+    #[serde(default)]
+    pub ssh_password: Option<String>,
     /// Not stored: filled in by `Store::connection` so engines never see a sealed secret.
     #[serde(skip)]
     pub token: Option<String>,
@@ -163,6 +175,9 @@ impl Store {
             .ok_or_else(|| format!("no connection with id {id}"))?;
         if connection.password.is_none() && !connection.password_enc.is_empty() {
             connection.password = Some(self.decrypt(&connection.password_enc)?);
+        }
+        if connection.ssh_password.is_none() && !connection.ssh_password_enc.is_empty() {
+            connection.ssh_password = Some(self.decrypt(&connection.ssh_password_enc)?);
         }
         connection.token = self.token(&connection)?;
         Ok(connection)
