@@ -218,3 +218,29 @@ body {
     color: var(--ui-titlebar-fg, #9aa0aa);
   }
 }
+
+/* --------------------------------------------------------------------------- motion (shell)
+ *
+ * Same rule as the app's own stylesheet: opacity and transform only, short durations, one decelerating curve,
+ * and nothing at all when the system asks for reduced motion. The window is the frame around the work, so its
+ * motion is quieter than the work's.
+ */
+:root {
+  --dbd-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dbd-fast: 110ms;
+  --dbd-base: 170ms;
+}
+
+.dbd-update-pill {
+  animation: dbd-shell-in var(--dbd-base) var(--dbd-ease) both;
+}
+
+@keyframes dbd-shell-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dbd-update-pill { animation: none !important; }
+  .dbd-titlebar { transition: none !important; }
+}

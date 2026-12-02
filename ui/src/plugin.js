@@ -197,7 +197,9 @@ const BUSY_STYLE = [
   'border:1px solid var(--ui-stroke-secondary, #d4d4d8)', 'border-radius:999px',
   'background:var(--ui-bg-secondary, #ffffff)', 'color:var(--ui-text-secondary, #52525b)',
   'font:500 11px/1.4 ui-sans-serif, system-ui, sans-serif',
-  'box-shadow:0 1px 3px rgba(0, 0, 0, 0.14)', 'pointer-events:none'
+  'box-shadow:0 1px 3px rgba(0, 0, 0, 0.14)', 'pointer-events:none',
+  // a query that answers in 40 ms must never flash this; a slow one fades in instead of appearing
+  'animation:dbdesk-busy-in 160ms linear 140ms both'
 ].join(';')
 
 function busyStyles() {
@@ -206,6 +208,8 @@ function busyStyles() {
   style.id = 'dbdesk-busy-style'
   style.textContent =
     '@keyframes dbdesk-busy-spin{to{transform:rotate(360deg)}}' +
+    '@keyframes dbdesk-busy-in{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}' +
+    '@media (prefers-reduced-motion: reduce){#dbdesk-busy{animation:none}}' +
     '#dbdesk-busy .dbd-busy-spinner{width:10px;height:10px;flex:none;border:1.6px solid currentColor;' +
     'border-top-color:transparent;border-radius:50%;animation:dbdesk-busy-spin .7s linear infinite}' +
     '@media (prefers-reduced-motion: reduce){#dbdesk-busy .dbd-busy-spinner{animation-duration:2.4s}}'
@@ -367,6 +371,71 @@ function errText(error) {
 
 
 const STYLES = `
+/* --------------------------------------------------------------------------- motion
+ *
+ * Everything here is opacity or transform, so a frame never has to re-lay-out the grid. The durations are short
+ * on purpose: motion that can be noticed while you are working is motion that gets in the way. One easing curve,
+ * decelerating, so things arrive rather than bounce.
+ *
+ * A panel that is *opened* animates; a panel that is re-rendered (a keystroke in the drawer) must not, or typing
+ * would flicker. That is why the drawer's animation is on the panel itself and not on every child.
+ */
+.dbd-app {
+  --dbd-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dbd-fast: 110ms;
+  --dbd-base: 170ms;
+  --dbd-slow: 210ms;
+}
+
+.dbd-drawer-panel { animation: dbd-panel-in var(--dbd-slow) var(--dbd-ease) both; }
+.dbd-dialog { animation: dbd-dialog-in var(--dbd-base) var(--dbd-ease) both; }
+.dbd-dialog-veil { animation: dbd-fade-in var(--dbd-fast) linear both; }
+
+@keyframes dbd-panel-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes dbd-dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes dbd-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Rows: the pointer needs somewhere to land, not a performance. */
+.dbd-grid-table tbody tr { transition: background-color 80ms linear; }
+
+/* Controls answer a press with a half pixel, which reads as "yes, that registered" without moving anything. */
+.dbd-app button, .dbd-app [role="button"] {
+  transition: background-color var(--dbd-fast) linear, border-color var(--dbd-fast) linear,
+              box-shadow var(--dbd-fast) linear, color var(--dbd-fast) linear, transform 70ms var(--dbd-ease);
+}
+.dbd-app button:active:not(:disabled), .dbd-app [role="button"]:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+/* Focus rings appear, never grow. */
+.dbd-app :focus-visible { transition: box-shadow var(--dbd-fast) linear; }
+
+/* A query that finishes in 40 ms must not flash a spinner; a slow one should fade in rather than pop. */
+.dbd-busy { animation: dbd-fade-in var(--dbd-base) linear both; animation-delay: 140ms; }
+
+/* The list of connections dims under a drag; the dimming is a state, so it eases. */
+.dbd-app .dbd-selected, .dbd-app .dbd-selected-anchor { transition: background-color var(--dbd-fast) linear; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dbd-drawer-panel, .dbd-dialog, .dbd-dialog-veil, .dbd-busy {
+    animation: none !important;
+  }
+  .dbd-app button, .dbd-app [role="button"], .dbd-grid-table tbody tr,
+  .dbd-app .dbd-selected, .dbd-app .dbd-selected-anchor {
+    transition: none !important;
+  }
+  .dbd-app button:active:not(:disabled) { transform: none; }
+}
+
 .dbd-app { font-size: 12px; }
 
 /* Selecting a fragment of a value should work in place, not only after Enter opens the cell.
@@ -907,11 +976,11 @@ function SqlConfirm({ pending, onCancel }) {
   const blocked = pending.production && !ack
 
   return jsxs('div', {
-    className: 'fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3',
+    className: 'dbd-dialog-veil fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3',
     children: [
       jsxs('div', {
         className:
-          'flex max-h-[92vh] w-full max-w-[760px] flex-col gap-3 overflow-auto rounded-[4px] border border-(--ui-stroke-secondary) bg-background p-4 shadow-2xl',
+          'dbd-dialog flex max-h-[92vh] w-full max-w-[760px] flex-col gap-3 overflow-auto rounded-[4px] border border-(--ui-stroke-secondary) bg-background p-4 shadow-2xl',
         children: [
           jsxs('div', {
             key: 'head',
@@ -1922,7 +1991,7 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
     }
     return jsxs('div', {
       key: 'viewer',
-      className: 'fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4',
+      className: 'dbd-dialog-veil fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4',
       children: [
         jsx('button', {
           key: 'bg',
@@ -2066,7 +2135,7 @@ function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
   if (kind === 'json') {
     return jsxs('div', {
       key: 'json-editor',
-      className: 'fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4',
+      className: 'dbd-dialog-veil fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4',
       children: [
         jsx('button', {
           key: 'bg',
