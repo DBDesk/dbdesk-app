@@ -7,6 +7,6 @@ pyinstaller>=6.22.3
 # current; the builder renders markdown, so the test needs it. Without this line the CI job
 # failed with "build-docs.py needs the `markdown` package" while passing on any machine where
 # someone had installed it by hand.
-markdown>=3.11
+markdown>=3.11.4
 mongomock>=4.3.0
 fakeredis>=2.41.0
