@@ -1,5 +1,5 @@
 -r requirements.txt
-httpx>=0.28.1
+httpx>=0.29.0
 # so CI exercises the Windows-on-ARM fallback path on every platform
 pycryptodome>=4.6.0
 pyinstaller>=6.22.3
