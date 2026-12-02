@@ -121,8 +121,6 @@ pub async fn reachable(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn a_forwarded_connection_answers_on_loopback_only() {
         // the bind address is the promise: a forward is never offered to the network

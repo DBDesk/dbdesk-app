@@ -778,10 +778,15 @@ pub mod mssql {
             .map_err(|error| internal("SQL Server", error))
     }
 
+    /// SQL Server leaves a NULL out of the JSON object unless it is told not to, so a column that is NULL in
+    /// every row of the page used to vanish from the grid — the table would be drawn without a column it has.
+    /// `INCLUDE_NULL_VALUES` is what keeps the shape of the row equal to the shape of the query.
+    pub const JSON_SUFFIX: &str = " FOR JSON PATH, INCLUDE_NULL_VALUES";
+
     /// One JSON document per query: `FOR JSON PATH` makes SQL Server the one that formats every type.
     async fn json_rows(connection: &Connection, sql: &str) -> Result<String, crate::ApiError> {
         let mut client = connect(connection).await?;
-        let statement = format!("{sql} FOR JSON PATH");
+        let statement = format!("{sql}{JSON_SUFFIX}");
         let stream = client
             .simple_query(statement)
             .await
@@ -927,7 +932,6 @@ fn mssql_page(text: &str, limit: i64) -> Page {
 #[cfg(test)]
 mod mssql_tests {
     use super::mssql::*;
-    use super::*;
 
     #[test]
     fn server_json_becomes_columns_in_the_order_it_was_asked_for() {
@@ -953,6 +957,22 @@ mod mssql_tests {
         infer_kinds(&mut page);
         let kinds: Vec<&str> = page.columns.iter().map(|c| c.kind.as_str()).collect();
         assert_eq!(kinds, vec!["int", "decimal", "bit", "text"]);
+    }
+
+    #[test]
+    fn an_all_null_column_stays_in_the_grid_instead_of_vanishing() {
+        // what `INCLUDE_NULL_VALUES` produces: the key is present, its value is null
+        let page = super::mssql_page(r#"[{"id":1,"note":null},{"id":2,"note":null}]"#, 10);
+        let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["id", "note"], "a column the query asked for must be drawn");
+        assert_eq!(page.rows[0].len(), 2, "and every row must stay as wide as the header");
+        assert!(page.rows[0][1].is_null());
+    }
+
+    #[test]
+    fn the_statement_asks_for_nulls_to_be_included() {
+        assert!(JSON_SUFFIX.contains("FOR JSON PATH"));
+        assert!(JSON_SUFFIX.contains("INCLUDE_NULL_VALUES"), "without it SQL Server drops NULL keys");
     }
 
     #[test]
