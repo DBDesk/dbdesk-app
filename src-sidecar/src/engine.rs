@@ -8,14 +8,14 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::store::Connection;
-use crate::{cassandra, nosql, rest_http};
+use crate::{cassandra, nosql, oracle, rest_http};
 use crate::{ColumnOut, Page, TableOut, bad_request, not_implemented};
 
 pub const MAX_ROWS: i64 = 200_000;
 
 pub fn supported() -> &'static [&'static str] {
     &[
-        "sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mssql", "mcp", "http", "cassandra",
+        "sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mssql", "mcp", "http", "cassandra", "oracle",
         // the same wire protocol under a different name: no new code, only a name and a default port
         "redshift", "cockroachdb", "greenplum", "singlestore", "vertica",
         // an HTTP API rather than a database protocol
@@ -61,6 +61,15 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
                 20,
             )
             .await
+        }
+        "oracle" => {
+            oracle::tree(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+            )
         }
         "cassandra" => {
             cassandra::tree(
@@ -109,6 +118,17 @@ pub async fn columns(
                 20,
             )
             .await
+        }
+        "oracle" => {
+            oracle::columns(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                schema,
+                table,
+            )
         }
         "cassandra" => {
             cassandra::columns(
@@ -180,6 +200,19 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
             )
             .await
         }
+        "oracle" => {
+            oracle::rows(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                query.schema,
+                query.table,
+                query.limit,
+                query.offset,
+            )
+        }
         "cassandra" => {
             cassandra::rows(
                 &connection.host,
@@ -245,6 +278,17 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
                 20,
             )
             .await
+        }
+        "oracle" => {
+            oracle::query(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                sql,
+                limit,
+            )
         }
         "cassandra" => {
             cassandra::query(

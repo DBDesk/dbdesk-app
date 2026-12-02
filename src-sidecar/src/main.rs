@@ -16,6 +16,7 @@ mod cassandra;
 mod engine;
 mod gateway;
 mod nosql;
+mod oracle;
 mod rest_http;
 mod store;
 mod transfer;
