@@ -65,13 +65,17 @@ TAGLINE = (
 )
 
 # Engines the app actually opens today. Kept here so the docs and llms.txt describe the
-# shipping product rather than an intention; see `KINDS` in backend/dbdesk_api.py.
+# shipping product rather than an intention; see `supported()` in src-sidecar/src/engine.rs,
+# which is the list the engine answers /api/health with.
+#
+# The five cloud warehouses that used to be listed here — Cloudflare D1, Amazon Athena,
+# DynamoDB, BigQuery, Snowflake — need a vendor account to open a connection, so they are not
+# in the engine at all. Advertising them would be a claim nobody can verify by installing the app.
 ENGINES = [
     "PostgreSQL", "Amazon Redshift", "CockroachDB", "Greenplum",
     "MySQL", "MariaDB", "SingleStore", "Microsoft SQL Server",
     "ClickHouse", "SQLite", "DuckDB", "Elasticsearch", "InfluxDB 3", "libSQL",
-    "Cloudflare D1", "Oracle", "Vertica", "Cassandra",
-    "Amazon Athena", "DynamoDB", "BigQuery", "Snowflake",
+    "Oracle", "Vertica", "Cassandra",
     "MongoDB", "Redis / Valkey", "MCP servers", "HTTP SQL gateways",
 ]
 

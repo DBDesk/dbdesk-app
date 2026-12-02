@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DB Desk — a TablePlus-style database browser for macOS, Windows and Linux</title>
-<meta name="description" content="DB Desk is a native database browser for macOS, Windows and Linux, covering PostgreSQL, Amazon Redshift, CockroachDB, Greenplum, MySQL, MariaDB, SingleStore, Microsoft SQL Server, ClickHouse, SQLite, DuckDB, Elasticsearch, InfluxDB 3, libSQL, Cloudflare D1, Oracle, Vertica, Cassandra, Amazon Athena, DynamoDB, BigQuery, Snowflake, MongoDB and Redis/Valkey. Read-only by default, encrypted credentials stay on your machine, and an MCP server puts your databases in reach of local agents.">
+<meta name="description" content="DB Desk is a native database browser for macOS, Windows and Linux, covering PostgreSQL, Amazon Redshift, CockroachDB, Greenplum, MySQL, MariaDB, SingleStore, Microsoft SQL Server, ClickHouse, SQLite, DuckDB, Elasticsearch, InfluxDB 3, libSQL, Oracle, Vertica, Cassandra, MongoDB and Redis/Valkey. Read-only by default, encrypted credentials stay on your machine, and an MCP server puts your databases in reach of local agents.">
 <link rel="canonical" href="https://dbdesk.app/">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
@@ -195,14 +195,9 @@
         <span class="chip"><svg><use href="#i-db"/></svg> Elasticsearch</span>
         <span class="chip"><svg><use href="#i-db"/></svg> InfluxDB 3</span>
         <span class="chip"><svg><use href="#i-db"/></svg> libSQL</span>
-        <span class="chip"><svg><use href="#i-db"/></svg> Cloudflare D1</span>
         <span class="chip"><svg><use href="#i-db"/></svg> Oracle</span>
         <span class="chip"><svg><use href="#i-db"/></svg> Vertica</span>
         <span class="chip"><svg><use href="#i-db"/></svg> Cassandra</span>
-        <span class="chip"><svg><use href="#i-db"/></svg> Amazon Athena</span>
-        <span class="chip"><svg><use href="#i-db"/></svg> DynamoDB</span>
-        <span class="chip"><svg><use href="#i-db"/></svg> BigQuery</span>
-        <span class="chip"><svg><use href="#i-db"/></svg> Snowflake</span>
         <span class="chip"><svg><use href="#i-db"/></svg> MongoDB</span>
         <span class="chip"><svg><use href="#i-db"/></svg> Redis / Valkey</span>
         <span class="chip"><svg><use href="#i-plug"/></svg> MCP</span>
@@ -360,6 +355,39 @@
     </div>
   </section>
 
+  <section class="tight" id="rust" style="border-top:1px solid var(--stroke)">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="kicker">Built in Rust</p>
+        <h2>One binary. No runtime, no Electron, no Python.</h2>
+        <p>The engine that talks to your databases is a single Rust binary — the same one on macOS, Windows and
+          Linux. That is why the download is 32 MB instead of 69, why the engine is answering about a tenth of a
+          second after you click the icon, and why there is no bundled interpreter to ship a CVE for. Rust is not
+          the feature; a database tool that starts <em>now</em> and stays out of your RAM is.</p>
+      </div>
+
+      <div class="feature-groups">
+        <div class="feature-group">
+          <h3>What that buys you</h3>
+          <ul class="feature-list">
+            <li><svg><use href="#i-check"/></svg><span><strong>32 MB to download</strong> — measured on the same release line, down from 69 MB before the port.</span></li>
+            <li><svg><use href="#i-check"/></svg><span><strong>~10 MB of RAM at rest</strong> — the engine, not the window, sitting idle with eighteen connections configured.</span></li>
+            <li><svg><use href="#i-check"/></svg><span><strong>Ready in about a tenth of a second</strong> — measured from launch to the first answer from the local engine.</span></li>
+            <li><svg><use href="#i-check"/></svg><span><strong>Nothing to install underneath</strong> — no interpreter, no runtime, no sidecar folder of wheels.</span></li>
+          </ul>
+        </div>
+        <div class="feature-group">
+          <h3>Verifiable, not a slogan</h3>
+          <ul class="feature-list">
+            <li><svg><use href="#i-check"/></svg><span><strong>Read the source</strong> — the engine is <code>src-sidecar/</code> in the public repository.</span></li>
+            <li><svg><use href="#i-check"/></svg><span><strong>Check the build</strong> — every release is built by the same CI that runs the engine's own test suite.</span></li>
+            <li><svg><use href="#i-check"/></svg><span><strong>Inspect the artifact</strong> — the app bundle holds one binary and the window; no <code>.py</code> files, no interpreter.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="tight" id="ai" style="border-top:1px solid var(--stroke)">
     <div class="wrap">
       <div class="split">
@@ -425,8 +453,8 @@
       <div class="section-head">
         <p class="kicker">Security model</p>
         <h2>Local-first, read-only-first</h2>
-        <p>DB Desk is a Tauri shell around a local Python sidecar. The sidecar serves the UI and
-          talks to your databases; nothing else is in the path.</p>
+        <p>DB Desk is a Tauri shell around a single Rust engine that serves the window and talks to your
+          databases; nothing else is in the path.</p>
       </div>
 
       <div class="sec-grid">

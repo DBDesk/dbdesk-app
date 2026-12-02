@@ -109,20 +109,20 @@ npm run app
 <p><code>npm run app</code> needs Rust and the Tauri system dependencies. On macOS that is
 Xcode Command Line Tools; on Linux see the Tauri prerequisites.</p>
 <h3 id="ui-only-development">UI-only development</h3>
-<pre><code class="language-bash">python backend/app.py              # terminal 1 — API on :8765
-npm --prefix ui run dev            # terminal 2 — Vite on :5173, proxies /api
+<pre><code class="language-bash">cargo run --manifest-path src-sidecar/Cargo.toml   # terminal 1 — the Rust engine on :8946
+npm --prefix ui run dev                           # terminal 2 — Vite on :5173, proxies /api
 </code></pre>
 <h2 id="build-the-macos-app">Build the macOS app</h2>
-<pre><code class="language-bash">make sidecar        # PyInstaller one-file server -&gt; src-tauri/binaries/
-npm --prefix ui run build
-npm run tauri build # -&gt; src-tauri/target/release/bundle/dmg/*.dmg
+<pre><code class="language-bash">scripts/build-sidecar.sh   # cargo build --release + ui/dist -&gt; src-tauri/sidecar/dbdesk-server/
+npm run tauri build        # -&gt; src-tauri/target/release/bundle/dmg/*.dmg
 </code></pre>
-<p>The sidecar is a PyInstaller <strong>onedir</strong> tree (no unpack on launch). Tauri ships
-it as a bundle resource, so it lands in
+<p><code>scripts/build-sidecar.sh</code> compiles the Rust engine, builds the window, and stages
+both into <code>src-tauri/sidecar/dbdesk-server/</code> — one binary plus a <code>ui/</code> folder.
+Tauri ships that directory as a bundle resource, so it lands in
 <code>DB Desk.app/Contents/Resources/sidecar/dbdesk-server/</code>. The Rust shell shows a
-splash window immediately, starts the sidecar on a free localhost port, waits
-until it accepts connections, then navigates the same window to it. The child is
-killed on exit. The splash is <code>ui/public/splash.html</code>.</p>
+splash window immediately, starts the engine on a free localhost port, waits until
+it answers, then navigates the same window to it; the engine serves the UI itself.
+The child is killed on exit. The splash is <code>ui/public/splash.html</code>.</p>
 <p>The GitHub Actions workflow builds both architectures on every push:</p>
 <ul>
 <li><code>macos-13</code> → <code>x86_64-apple-darwin</code> (Intel)</li>

@@ -160,12 +160,12 @@ them through, and only signs when <code>APPLE_SIGNING_IDENTITY</code> is set.</p
 <pre><code class="language-xml">&lt;key&gt;com.apple.security.cs.disable-library-validation&lt;/key&gt;
 &lt;true/&gt;
 </code></pre>
-<p>The Python sidecar is a PyInstaller one-file binary. On launch it extracts its
-dylibs to a temp directory and <code>dlopen()</code>s them. Hardened runtime (required for
-notarization) refuses to load libraries not signed by the same Team ID, so
-without this entitlement the notarized app starts and then the backend dies.
-<code>com.apple.security.cs.allow-unsigned-executable-memory</code> covers Python
-extensions that map executable memory at runtime.</p>
+<p>The engine is one Rust binary, signed with the app. The entitlement stays because
+Oracle connections load <code>libclntsh</code> at run time when an Instant Client is present:
+hardened runtime (required for notarization) refuses to load a library that is not
+signed by the same Team ID, so without this the notarized app starts and then the
+Oracle engine fails. <code>com.apple.security.cs.allow-unsigned-executable-memory</code> is
+kept for the same class of run-time loading.</p>
 <h3 id="verify-a-build">Verify a build</h3>
 <pre><code class="language-bash">codesign --verify --deep --strict --verbose=2 &quot;DB Desk.app&quot;
 codesign -dv --verbose=4 &quot;DB Desk.app&quot;     # TeamIdentifier + hardened runtime

@@ -172,15 +172,15 @@ that differ are the parts people notice:</p>
 <p>Three more engines have their own protocol and their own module, because a
   dialect is not the only thing that differs:</p>
 <ul>
-<li><strong>Oracle</strong> through <code>python-oracledb</code>'s <em>thin</em> driver — no Instant Client, no
-    <code>ORACLE_HOME</code>, nothing to install. Schemas are the owners you can see, the
-    system owners are hidden, and a table is <code>OWNER.TABLE</code> in double quotes.
-    <code>TIMESTAMP</code> columns and <code>CLOB</code> values are read as text, and DDL comes from
-    <code>DBMS_METADATA.GET_DDL</code>, which is what Oracle itself considers canonical.</li>
-<li><strong>Vertica</strong> through <code>vertica_python</code>, also pure Python. Vertica has no
+<li><strong>Oracle</strong> through OCI — the same call every Oracle client makes, which means
+    an Instant Client has to be present on the machine (the engine reports plainly
+    when it cannot find one; there is no pure-Rust Oracle driver and no wire
+    protocol to imitate). Schemas are the owners you can see, the system owners are
+    hidden, and a table is <code>OWNER.TABLE</code> in double quotes.</li>
+<li><strong>Vertica</strong> speaks the PostgreSQL wire protocol under its own name, so it is
+    the PostgreSQL adapter with Vertica's default port. Vertica has no
     <code>CREATE INDEX</code>: a projection <em>is</em> the physical design, so the indexes panel
-    lists the projections that cover the table rather than pretending otherwise,
-    and DDL comes from <code>EXPORT_OBJECTS()</code>.</li>
+    lists the projections that cover the table rather than pretending otherwise.</li>
 <li><strong>Cassandra</strong> speaks CQL. There is no <code>OFFSET</code>, so the grid shows the first N
     rows and says so instead of paging wrongly; <code>ORDER BY</code> only works on
     clustering columns and the server rejects anything else; column types are CQL

@@ -131,6 +131,47 @@ class DocsSiteTest(unittest.TestCase):
             self.assertIn(advertised, llms)
             self.assertIn(marker, backend, f"{advertised} is advertised but not in KINDS")
 
+
+    def test_no_engine_is_advertised_that_the_engine_cannot_open(self) -> None:
+        """The direction that was missing: an extra engine on the page is a claim nobody can verify.
+
+        `supported()` in src-sidecar/src/engine.rs is the list the running engine answers /api/health with, so it
+        is the only honest source for what the site may advertise. Cloudflare D1, Athena, DynamoDB, BigQuery and
+        Snowflake sat in the page's chips and meta description for a release after the engine stopped opening them.
+        """
+        engine = (ROOT / "src-sidecar" / "src" / "engine.rs").read_text()
+        block = engine[engine.index("pub fn supported()") : engine.index("pub fn supported()") + 900]
+        kinds = set(re.findall(r'"([a-z0-9]+)"', block))
+        self.assertGreaterEqual(len(kinds), 18, f"the engine list should be large, got {sorted(kinds)}")
+
+        # name on the page → the kind that would have to exist for it to be true
+        advertised = {
+            "Cloudflare D1": "d1",
+            "Amazon Athena": "athena",
+            "DynamoDB": "dynamodb",
+            "BigQuery": "bigquery",
+            "Snowflake": "snowflake",
+        }
+        site = (SITE / "index.html").read_text() + (SITE / "llms.txt").read_text()
+        for name, kind in advertised.items():
+            if kind not in kinds:
+                self.assertNotIn(
+                    name,
+                    site,
+                    f"{name} is advertised but the engine has no '{kind}' — either port it or drop the claim",
+                )
+
+    def test_the_rust_band_is_on_the_page(self) -> None:
+        """The selling point is only worth having if the numbers beside it are the measured ones."""
+        site = (SITE / "index.html").read_text()
+        self.assertIn('id="rust"', site, "the Built in Rust band must be on the page")
+        self.assertIn("Built in Rust", site)
+        self.assertIn("32 MB", site)
+        self.assertIn("src-sidecar/", site, "the claim must point at the code that makes it verifiable")
+        # and the old, now-false description is gone
+        self.assertNotIn("local Python sidecar", site)
+        self.assertIn("single Rust engine", site)
+
     def test_generated_tree_is_committed_current(self):
         # The deploy runs the builder, so a stale copy in the repository is not fatal —
         # but it means the reviewed diff is not what ships. Compare the two.

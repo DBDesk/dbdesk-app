@@ -86,15 +86,15 @@ that differ are the parts people notice:
   Three more engines have their own protocol and their own module, because a
   dialect is not the only thing that differs:
 
-  - **Oracle** through `python-oracledb`'s *thin* driver — no Instant Client, no
-    `ORACLE_HOME`, nothing to install. Schemas are the owners you can see, the
-    system owners are hidden, and a table is `OWNER.TABLE` in double quotes.
-    `TIMESTAMP` columns and `CLOB` values are read as text, and DDL comes from
-    `DBMS_METADATA.GET_DDL`, which is what Oracle itself considers canonical.
-  - **Vertica** through `vertica_python`, also pure Python. Vertica has no
+  - **Oracle** through OCI — the same call every Oracle client makes, which means
+    an Instant Client has to be present on the machine (the engine reports plainly
+    when it cannot find one; there is no pure-Rust Oracle driver and no wire
+    protocol to imitate). Schemas are the owners you can see, the system owners are
+    hidden, and a table is `OWNER.TABLE` in double quotes.
+  - **Vertica** speaks the PostgreSQL wire protocol under its own name, so it is
+    the PostgreSQL adapter with Vertica's default port. Vertica has no
     `CREATE INDEX`: a projection *is* the physical design, so the indexes panel
-    lists the projections that cover the table rather than pretending otherwise,
-    and DDL comes from `EXPORT_OBJECTS()`.
+    lists the projections that cover the table rather than pretending otherwise.
   - **Cassandra** speaks CQL. There is no `OFFSET`, so the grid shows the first N
     rows and says so instead of paging wrongly; `ORDER BY` only works on
     clustering columns and the server rejects anything else; column types are CQL

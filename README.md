@@ -2,14 +2,17 @@
 
 A TablePlus-style database browser for **PostgreSQL (and everything on that wire), MySQL/MariaDB/
 SingleStore, SQL Server, ClickHouse, SQLite, DuckDB, Oracle, Vertica, Cassandra, Elasticsearch,
-InfluxDB 3, libSQL, Cloudflare D1, Athena, DynamoDB, BigQuery, Snowflake, MongoDB and Redis/Valkey**
+InfluxDB 3, libSQL, Oracle, Vertica, Cassandra, MongoDB and Redis/Valkey**
 — a native desktop app for macOS, Windows and Linux, with a CLI, no Hermes required. Home page:
 **dbdesk.app**.
 
 [![DB Desk](docs/img/standalone.png)](docs/img/standalone.png)
 
-DB Desk is a small Tauri shell around a local Python sidecar (FastAPI). The
-sidecar serves the UI and talks to your databases; nothing leaves the machine.
+DB Desk is a small Tauri shell around a single Rust engine (`src-sidecar/`). That
+engine serves the window and talks to your databases; nothing leaves the machine.
+There is no interpreter and no runtime to install — the app bundle holds one binary
+and the UI. (The Hermes plugin and the `dbdesk` CLI still use the Python backend in
+`backend/`.)
 
 ## Download
 

@@ -101,12 +101,12 @@ them through, and only signs when `APPLE_SIGNING_IDENTITY` is set.
 <true/>
 ```
 
-The Python sidecar is a PyInstaller one-file binary. On launch it extracts its
-dylibs to a temp directory and `dlopen()`s them. Hardened runtime (required for
-notarization) refuses to load libraries not signed by the same Team ID, so
-without this entitlement the notarized app starts and then the backend dies.
-`com.apple.security.cs.allow-unsigned-executable-memory` covers Python
-extensions that map executable memory at runtime.
+The engine is one Rust binary, signed with the app. The entitlement stays because
+Oracle connections load `libclntsh` at run time when an Instant Client is present:
+hardened runtime (required for notarization) refuses to load a library that is not
+signed by the same Team ID, so without this the notarized app starts and then the
+Oracle engine fails. `com.apple.security.cs.allow-unsigned-executable-memory` is
+kept for the same class of run-time loading.
 
 ### Verify a build
 

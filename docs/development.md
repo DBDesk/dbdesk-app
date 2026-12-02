@@ -32,17 +32,18 @@ database, so no server is required.
 ## Layout
 
 ```
-backend/app.py            FastAPI app: /api/* + static UI + /health
-backend/dbdesk_api.py     adapters (standalone copy of the plugin backend)
-backend/dbdesk-server.spec PyInstaller one-file build
-ui/src/plugin.js          DB Desk page (same file as the Hermes plugin)
-ui/src/sdk-shim.jsx       the few Hermes SDK pieces the page imports
-ui/src/main.jsx           shell: connection picker vs the page, toasts, theme
-ui/src/launcher.jsx       TablePlus-style connection list
-src-tauri/                Tauri v2 shell, config, icons, capabilities
-src-tauri/sidecar/        staged onedir sidecar (gitignored, built by script)
-scripts/build-sidecar.sh  PyInstaller onedir -> src-tauri/sidecar/dbdesk-server/
-tests/test_standalone.py  server smoke tests
+src-sidecar/src/main.rs    the engine: routes, state, static UI
+src-sidecar/src/engine.rs  one adapter per database family
+src-sidecar/src/*.rs       mutate, ddl, panels, mcp, agent, ai, store, tunnel
+ui/src/plugin.js           DB Desk page (same file as the Hermes plugin)
+ui/src/sdk-shim.jsx        the few Hermes SDK pieces the page imports
+ui/src/main.jsx            shell: connection picker vs the page, toasts, theme
+ui/src/launcher.jsx        TablePlus-style connection list
+src-tauri/                 Tauri v2 shell, config, icons, capabilities
+src-tauri/sidecar/         staged engine + window (gitignored, built by script)
+scripts/build-sidecar.sh   cargo build --release + ui/dist -> src-tauri/sidecar
+backend/                   Python backend — the Hermes plugin and the CLI only
+tests/                     contract tests: engine routes, UI files, docs
 ```
 
 `ui/src/plugin.js` and `backend/dbdesk_api.py` are copies; the sync script

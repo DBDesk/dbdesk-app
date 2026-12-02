@@ -35,24 +35,24 @@ Xcode Command Line Tools; on Linux see the Tauri prerequisites.
 ### UI-only development
 
 ```bash
-python backend/app.py              # terminal 1 — API on :8765
-npm --prefix ui run dev            # terminal 2 — Vite on :5173, proxies /api
+cargo run --manifest-path src-sidecar/Cargo.toml   # terminal 1 — the Rust engine on :8946
+npm --prefix ui run dev                           # terminal 2 — Vite on :5173, proxies /api
 ```
 
 ## Build the macOS app
 
 ```bash
-make sidecar        # PyInstaller one-file server -> src-tauri/binaries/
-npm --prefix ui run build
-npm run tauri build # -> src-tauri/target/release/bundle/dmg/*.dmg
+scripts/build-sidecar.sh   # cargo build --release + ui/dist -> src-tauri/sidecar/dbdesk-server/
+npm run tauri build        # -> src-tauri/target/release/bundle/dmg/*.dmg
 ```
 
-The sidecar is a PyInstaller **onedir** tree (no unpack on launch). Tauri ships
-it as a bundle resource, so it lands in
+`scripts/build-sidecar.sh` compiles the Rust engine, builds the window, and stages
+both into `src-tauri/sidecar/dbdesk-server/` — one binary plus a `ui/` folder.
+Tauri ships that directory as a bundle resource, so it lands in
 `DB Desk.app/Contents/Resources/sidecar/dbdesk-server/`. The Rust shell shows a
-splash window immediately, starts the sidecar on a free localhost port, waits
-until it accepts connections, then navigates the same window to it. The child is
-killed on exit. The splash is `ui/public/splash.html`.
+splash window immediately, starts the engine on a free localhost port, waits until
+it answers, then navigates the same window to it; the engine serves the UI itself.
+The child is killed on exit. The splash is `ui/public/splash.html`.
 
 The GitHub Actions workflow builds both architectures on every push:
 
