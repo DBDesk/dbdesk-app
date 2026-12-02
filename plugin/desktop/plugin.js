@@ -5094,11 +5094,17 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                                   'text-[11px] ' +
                                   (mcpStatus && mcpStatus.authorized
                                     ? 'text-emerald-600 dark:text-emerald-300'
-                                    : 'text-(--ui-text-tertiary)'),
+                                    : mcpStatus && mcpStatus.error
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : 'text-(--ui-text-tertiary)'),
                                 children:
                                   mcpStatus && mcpStatus.authorized
                                     ? 'Authorized'
-                                    : 'Not authorized yet'
+                                    : mcpStatus && mcpStatus.pending
+                                      ? 'Waiting for the browser…'
+                                      : mcpStatus && mcpStatus.error
+                                        ? mcpStatus.error
+                                        : 'Not authorized yet'
                               }),
                               mcpStatus && mcpStatus.authorized
                                 ? jsx(Button, {

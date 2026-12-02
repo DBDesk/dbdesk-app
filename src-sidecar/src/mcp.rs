@@ -197,10 +197,20 @@ pub fn save_tokens(data_dir: &std::path::Path, tokens: &Tokens) -> Result<(), Ap
 pub fn status(data_dir: &std::path::Path, url: &str) -> Value {
     let tokens = load_tokens(data_dir);
     let entry = tokens.servers.get(url).cloned().unwrap_or(Value::Null);
+    let flow = flows()
+        .lock()
+        .ok()
+        .and_then(|entries| entries.get(url).cloned())
+        .and_then(|flow| flow.lock().ok().map(|flow| flow.clone()))
+        .unwrap_or_default();
     json!({
         "authorized": entry.get("access_enc").and_then(Value::as_str).map(|text| !text.is_empty()).unwrap_or(false),
         "expires_at": entry.get("expires_at").cloned().unwrap_or(Value::Null),
         "scope": entry.get("scope").and_then(Value::as_str).unwrap_or(""),
+        // "waiting in the browser" and "that failed" are different answers, and the window shows both
+        "pending": flow.pending,
+        "error": flow.error,
+        "started_at": flow.started,
     })
 }
 
@@ -648,23 +658,98 @@ pub async fn authorize(store: &Store, data_dir: &std::path::Path, url: &str) -> 
         auth_url.push_str(&format!("&resource={}", urlencode(&meta.resource)));
     }
 
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(300), receiver).await;
-    server.abort();
-    match answer {
-        Ok(Ok(Ok(()))) => Ok(json!({ "ok": true, "authorized": true, "url": url })),
-        Ok(Ok(Err(reason))) => Err(bad_request(reason)),
-        Ok(Err(_)) => Err(bad_request("the authorization window closed without an answer")),
-        Err(_) => Err(bad_request(format!(
-            "no answer after five minutes; open this link yourself: {auth_url}"
-        ))),
+    // The request must come back now, not in five minutes. The window shows "Opening browser…" while this call is
+    // outstanding, so a handler that waits for the callback leaves the app looking stuck and — worse — nobody has
+    // been sent to the authorization page yet. Hand back the URL, open it, and keep listening in the background;
+    // the window already polls /mcp/oauth/status every two seconds and will see the tokens arrive.
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(Flow {
+        pending: true,
+        error: String::new(),
+        started: crate::approvals::epoch(),
+    }));
+    if let Ok(mut flows) = flows().lock() {
+        flows.insert(url.to_string(), pending.clone());
     }
-    .map(|mut value: Value| {
-        if let Some(object) = value.as_object_mut() {
-            object.insert("issuer".into(), json!(meta.issuer.clone()));
-            object.insert("authorize_url".into(), json!(auth_url));
+    open_browser(&auth_url);
+
+    let flows_for_task = flows();
+    let key = url.to_string();
+    let pending_for_task = pending.clone();
+    tokio::spawn(async move {
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(300), receiver).await;
+        server.abort();
+        let outcome = match answer {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(reason))) => Err(reason),
+            Ok(Err(_)) => Err("the authorization window closed without an answer".to_string()),
+            Err(_) => Err("no answer after five minutes; open the link again".to_string()),
+        };
+        if let Ok(mut entry) = pending_for_task.lock() {
+            entry.pending = false;
+            if let Err(reason) = &outcome {
+                entry.error = reason.clone();
+            }
         }
-        value
-    })
+        let _ = outcome;
+        // a finished flow stays visible for one poll, then the token store is the answer
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        if let Ok(mut entries) = flows_for_task.lock() {
+            entries.remove(&key);
+        }
+    });
+
+    Ok(json!({
+        "ok": true,
+        "authorized": false,
+        "pending": true,
+        "auth_url": auth_url,
+        "issuer": meta.issuer,
+        "url": url,
+    }))
+}
+
+/// Set by a test so the run does not launch a browser on the machine running it.
+static BROWSER_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// One authorization in progress, so the window can tell "waiting" from "failed".
+#[derive(Clone, Default)]
+pub struct Flow {
+    pub pending: bool,
+    pub error: String,
+    pub started: u64,
+}
+
+fn flows() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<Flow>>>> {
+    static FLOWS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<Flow>>>>,
+    > = std::sync::OnceLock::new();
+    FLOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Hand the URL to the person's browser. This is the app's own machine, so the platform opener is the right tool;
+/// `DBDESK_NO_BROWSER=1` keeps a test (or a headless server) from launching anything.
+fn open_browser(url: &str) {
+    if BROWSER_OFF.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("DBDESK_NO_BROWSER").is_ok() {
+        return;
+    }
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", ""]).arg(url);
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    let _ = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn urlencode(text: &str) -> String {
@@ -680,6 +765,87 @@ fn urlencode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The bug this guards: the handler waited for the callback, so the window sat on "Opening browser…" for five
+    /// minutes and no browser was ever opened. It must answer at once and keep listening in the background.
+    #[tokio::test]
+    async fn authorization_answers_immediately_instead_of_waiting_for_the_callback() {
+        use axum::routing::{get, post};
+
+        // the metadata must name this fixture's own port, or registration reaches nothing
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let as_meta = json!({
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "registration_endpoint": format!("{base}/register"),
+        });
+        let resource_meta = json!({
+            "resource": format!("{base}/mcp"),
+            "authorization_servers": [],
+            "scopes_supported": ["mcp"],
+        });
+
+        let app = axum::Router::new()
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get({
+                    let resource_meta = resource_meta.clone();
+                    move || {
+                        let resource_meta = resource_meta.clone();
+                        async move { axum::Json(resource_meta) }
+                    }
+                }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get({
+                    let as_meta = as_meta.clone();
+                    move || {
+                        let as_meta = as_meta.clone();
+                        async move { axum::Json(as_meta) }
+                    }
+                }),
+            )
+            .route(
+                "/register",
+                post(|| async { axum::Json(json!({ "client_id": "dbdesk-test" })) }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // a browser must not open during a test run
+        BROWSER_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Store::open_at(dir.path().to_path_buf()).expect("store");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).expect("data");
+
+        let started = std::time::Instant::now();
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            authorize(&store, &data, &format!("http://127.0.0.1:{port}/mcp")),
+        )
+        .await
+        .expect("the call must not wait for a human")
+        .expect("answered");
+        let elapsed = started.elapsed();
+
+        assert!(elapsed < std::time::Duration::from_secs(4), "answered in {elapsed:?}");
+        assert_eq!(answer["pending"], json!(true), "the window needs to know it is still waiting");
+        assert_eq!(answer["authorized"], json!(false));
+        let auth_url = answer["auth_url"].as_str().unwrap_or_default();
+        assert!(auth_url.starts_with(&format!("{base}/authorize?")), "{auth_url}");
+        assert!(auth_url.contains("code_challenge_method=S256"), "{auth_url}");
+        assert!(auth_url.contains("state="), "{auth_url}");
+
+        // and the status endpoint reports the wait rather than pretending nothing is happening
+        let answer = self::status(&data, &format!("http://127.0.0.1:{port}/mcp"));
+        assert_eq!(answer["pending"], json!(true), "{answer}");
+        assert_eq!(answer["authorized"], json!(false));
+        // a URL with no flow of its own is not pending
+        assert_eq!(status(&data, "https://elsewhere.example/mcp")["pending"], json!(false));
+    }
+
     use super::*;
     use serde_json::json;
 
