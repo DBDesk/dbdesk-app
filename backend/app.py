@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "DB Desk"
-VERSION = "0.16.1"
+VERSION = "0.16.2"
 
 
 def _app_home() -> Path:

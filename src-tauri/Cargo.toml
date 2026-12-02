@@ -1,6 +1,6 @@
 [package]
 name = "dbdesk"
-version = "0.16.1"
+version = "0.16.2"
 description = "DB Desk standalone desktop shell"
 edition = "2021"
 rust-version = "1.90"
