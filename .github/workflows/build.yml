@@ -20,6 +20,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
+      # the contract tests are Python, and the runner's system Python has a pyOpenSSL that
+      # cannot import against its cryptography; 3.12 is what the tests were written against
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Install UI dependencies
         run: npm --prefix ui ci
       - name: Build UI
