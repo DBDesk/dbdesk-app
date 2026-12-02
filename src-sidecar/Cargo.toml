@@ -11,7 +11,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 aes-gcm = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 rusqlite = { version = "0.37", features = ["bundled", "column_decltype"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 mysql_async = { version = "0.36", default-features = false, features = ["default-rustls"] }
