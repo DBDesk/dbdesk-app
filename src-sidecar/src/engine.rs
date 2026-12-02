@@ -8,18 +8,39 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::store::Connection;
+use crate::{cassandra, nosql, rest_http};
 use crate::{ColumnOut, Page, TableOut, bad_request, not_implemented};
 
 pub const MAX_ROWS: i64 = 200_000;
 
 pub fn supported() -> &'static [&'static str] {
-    &["sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mssql", "mcp", "http"]
+    &[
+        "sqlite", "postgres", "mysql", "clickhouse", "duckdb", "mssql", "mcp", "http", "cassandra",
+        // the same wire protocol under a different name: no new code, only a name and a default port
+        "redshift", "cockroachdb", "greenplum", "singlestore", "vertica",
+        // an HTTP API rather than a database protocol
+        "elasticsearch", "influxdb3", "libsql",
+        // not tables at all: documents and keys
+        "mongodb", "redis",
+    ]
 }
 
 // --------------------------------------------------------------------------- dispatch
 
+/// Kinds that are one of the engines we already speak, under another name.
+///
+/// Redshift, CockroachDB and Greenplum answer the PostgreSQL protocol; SingleStore answers MySQL; Vertica
+/// speaks PostgreSQL too. The list is a claim about the wire, not about the product.
+pub fn family(kind: &str) -> &str {
+    match kind {
+        "redshift" | "cockroachdb" | "greenplum" | "vertica" => "postgres",
+        "singlestore" => "mysql",
+        other => other,
+    }
+}
+
 pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOut>, crate::ApiError> {
-    match connection.kind.as_str() {
+    match family(&connection.kind) {
         "sqlite" => sqlite::tree(connection),
         "postgres" => postgres::tree(connection, database).await,
         "mysql" => mysql::tree(connection, database).await,
@@ -27,6 +48,36 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
         "duckdb" => duckdb_kind::tree(connection),
         "mssql" => mssql::tree(connection).await,
         "mcp" | "http" => gateway_table(connection, database).await,
+        "elasticsearch" => rest_http::elasticsearch::tree(&rest(connection)?).await,
+        "influxdb3" => rest_http::influx::tree(&rest(connection)?).await,
+        "libsql" => rest_http::libsql::tree(&rest(connection)?).await,
+        "mongodb" => {
+            nosql::mongo::tree(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                20,
+            )
+            .await
+        }
+        "cassandra" => {
+            cassandra::tree(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+            )
+            .await
+        }
+        "redis" => nosql::redis_kind::tree(
+            &connection.host,
+            connection.port,
+            connection.password.clone().unwrap_or_default().as_str(),
+            20,
+        )
+        .await,
         other => Err(not_implemented(other)),
     }
 }
@@ -37,13 +88,40 @@ pub async fn columns(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnOut>, crate::ApiError> {
-    match connection.kind.as_str() {
+    match family(&connection.kind) {
         "sqlite" => sqlite::columns(connection, schema, table),
         "postgres" => postgres::columns(connection, database, schema, table).await,
         "mysql" => mysql::columns(connection, database, schema, table).await,
         "clickhouse" => clickhouse::columns(connection, database, schema, table).await,
         "duckdb" => duckdb_kind::columns(connection, schema, table),
         "mssql" => mssql::columns(connection, schema, table).await,
+        "elasticsearch" => rest_http::elasticsearch::columns(&rest(connection)?, table).await,
+        "influxdb3" => rest_http::influx::columns(&rest(connection)?, schema, table).await,
+        "libsql" => rest_http::libsql::columns(&rest(connection)?, table).await,
+        "mongodb" => {
+            nosql::mongo::columns(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                table,
+                20,
+            )
+            .await
+        }
+        "cassandra" => {
+            cassandra::columns(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                schema,
+                table,
+            )
+            .await
+        }
+        "redis" => Ok(nosql::redis_kind::columns().await),
         "mcp" | "http" => {
             let sql = format!(
                 "SELECT column_name, data_type FROM information_schema.columns \
@@ -76,13 +154,57 @@ pub struct RowQuery<'a> {
 }
 
 pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
-    match connection.kind.as_str() {
+    match family(&connection.kind) {
         "sqlite" => sqlite::rows(connection, query),
         "postgres" => postgres::rows(connection, query).await,
         "mysql" => mysql::rows(connection, query).await,
         "clickhouse" => clickhouse::rows(connection, query).await,
         "duckdb" => duckdb_kind::rows(connection, query),
         "mssql" => mssql::rows(connection, query).await,
+        "elasticsearch" => {
+            rest_http::elasticsearch::rows(&rest(connection)?, query.table, query.limit, query.offset).await
+        }
+        "influxdb3" => rest_http::influx::rows(&rest(connection)?, query).await,
+        "libsql" => rest_http::libsql::rows(&rest(connection)?, query).await,
+        "mongodb" => {
+            nosql::mongo::rows(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                query.table,
+                query.limit,
+                query.offset,
+                20,
+            )
+            .await
+        }
+        "cassandra" => {
+            cassandra::rows(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                query.schema,
+                query.table,
+                query.limit,
+                query.offset,
+            )
+            .await
+        }
+        "redis" => {
+            nosql::redis_kind::rows(
+                &connection.host,
+                connection.port,
+                connection.password.clone().unwrap_or_default().as_str(),
+                query.schema,
+                query.limit,
+                query.offset,
+                20,
+            )
+            .await
+        }
         "mcp" | "http" => {
             let quote = gateway_quote(connection);
             let mut sql = format!(
@@ -101,13 +223,52 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
 }
 
 pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
-    match connection.kind.as_str() {
+    match family(&connection.kind) {
         "sqlite" => sqlite::query(connection, sql, limit),
         "postgres" => postgres::query(connection, database, sql, limit).await,
         "mysql" => mysql::query(connection, database, sql, limit).await,
         "clickhouse" => clickhouse::query(connection, database, sql, limit).await,
         "duckdb" => duckdb_kind::query(connection, sql, limit),
         "mssql" => mssql::query(connection, sql, limit).await,
+        "elasticsearch" => rest_http::elasticsearch::query(&rest(connection)?, sql, limit).await,
+        "influxdb3" => rest_http::influx::query(&rest(connection)?, sql, limit).await,
+        "libsql" => rest_http::libsql::query(&rest(connection)?, sql, limit).await,
+        "mongodb" => {
+            nosql::mongo::query(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                &connection.dbname,
+                sql,
+                limit,
+                20,
+            )
+            .await
+        }
+        "cassandra" => {
+            cassandra::query(
+                &connection.host,
+                connection.port,
+                &connection.user,
+                connection.password.clone().unwrap_or_default().as_str(),
+                sql,
+                limit,
+            )
+            .await
+        }
+        "redis" => {
+            nosql::redis_kind::query(
+                &connection.host,
+                connection.port,
+                connection.password.clone().unwrap_or_default().as_str(),
+                sql,
+                limit,
+                connection.readonly,
+                20,
+            )
+            .await
+        }
         "mcp" | "http" => gateway_run(connection, database, sql, limit).await,
         other => Err(not_implemented(other)),
     }
@@ -257,6 +418,42 @@ async fn gateway_table(connection: &Connection, database: &str) -> Result<Vec<Ta
             est_rows: row.get(3).and_then(Value::as_i64).unwrap_or(0),
         })
         .collect())
+}
+
+// --------------------------------------------------------------------------- REST plumbing
+
+/// The base URL of an HTTP-shaped engine: `host` may already be a full URL (Turso, a hosted cluster).
+pub fn rest(connection: &Connection) -> Result<crate::rest_http::Rest<'_>, crate::ApiError> {
+    let host = connection.host.trim().trim_end_matches('/');
+    if host.is_empty() {
+        return Err(bad_request(format!("{} needs a host or a URL", connection.name)));
+    }
+    let default_port = match connection.kind.as_str() {
+        "influxdb3" => 8181,
+        "libsql" => 443,
+        _ => 9200,
+    };
+    let base = if host.starts_with("http://") || host.starts_with("https://") {
+        host.to_string()
+    } else if host.starts_with("libsql://") {
+        format!("https://{}", &host["libsql://".len()..])
+    } else {
+        let port = if connection.port == 0 { default_port } else { connection.port };
+        let secure = connection.sslmode == "require" || port == 443;
+        if secure && port == 443 {
+            format!("https://{host}")
+        } else if secure {
+            format!("https://{host}:{port}")
+        } else {
+            format!("http://{host}:{port}")
+        }
+    };
+    Ok(crate::rest_http::Rest {
+        base,
+        token: connection.password.as_deref().unwrap_or(""),
+        database: &connection.dbname,
+        timeout: std::time::Duration::from_secs(30),
+    })
 }
 
 // --------------------------------------------------------------------------- DuckDB

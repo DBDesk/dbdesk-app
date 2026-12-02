@@ -12,8 +12,11 @@
 
 mod ai;
 mod approvals;
+mod cassandra;
 mod engine;
 mod gateway;
+mod nosql;
+mod rest_http;
 mod store;
 mod transfer;
 mod tunnel;
@@ -702,12 +705,15 @@ async fn run_query(State(app): State<App>, Json(body): Json<QueryBody>) -> Api<V
     if sql.is_empty() {
         return Err(bad_request("sql is required"));
     }
-    if !reads_only(&sql) {
+    let connection = connectable(&app, &body.connection_id).await?;
+    // The read-only floor is for SQL. A document store and a key-value store speak commands, and each of those
+    // engines enforces its own read-only rule (Redis refuses a verb that is not a read) — so the floor applies
+    // where it means something instead of turning every MongoDB `find` into "read-only SQL".
+    if matches!(engine::family(&connection.kind), k if k != "mongodb" && k != "redis") && !reads_only(&sql) {
         return Err(bad_request(
             "the Rust backend runs read-only SQL in this phase; writes still go through the Python sidecar",
         ));
     }
-    let connection = connectable(&app, &body.connection_id).await?;
     let database = database_of(&connection, &body.database);
     let limit = body.limit.unwrap_or(1000).clamp(1, engine::MAX_ROWS);
     let started = Instant::now();
