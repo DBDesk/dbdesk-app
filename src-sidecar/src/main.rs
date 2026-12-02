@@ -14,7 +14,9 @@ mod ai;
 mod approvals;
 mod cassandra;
 mod connections;
+mod ddl;
 mod engine;
+mod panels;
 mod gateway;
 mod mutate;
 mod nosql;
@@ -258,6 +260,103 @@ async fn connection_databases(State(app): State<App>, Path(id): Path<String>) ->
     let connection = connectable(&app, &id).await?;
     let databases = connections::databases(&connection).await?;
     Ok(Json(json!({ "databases": databases })))
+}
+
+// --------------------------------------------------------------------------- changing a table's shape
+
+async fn table_alter(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let database = body.get("database").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was changed", connection.name)));
+    }
+    let (sql, asynchronous) = ddl::alter(&connection, &body)?;
+    if body.get("preview").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(Json(json!({ "ok": true, "preview": true, "sql": format!("{sql};"), "asynchronous": asynchronous })));
+    }
+    mutation_run(&app, &connection, database, &body, &sql, "alter").await
+}
+
+async fn table_drop(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let database = body.get("database").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was dropped", connection.name)));
+    }
+    let sql = ddl::drop_table(&connection, &body)?;
+    mutation_run(&app, &connection, database, &body, &sql, "drop_table").await
+}
+
+async fn table_index(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let database = body.get("database").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was changed", connection.name)));
+    }
+    let sql = ddl::index(&connection, &body)?;
+    mutation_run(&app, &connection, database, &body, &sql, "index").await
+}
+
+/// The grid's statement, spelled out — the same SQL the rows query would run.
+async fn table_sql(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    let sql = ddl::query_preview(&connection, &body)?;
+    Ok(Json(json!({ "sql": sql })))
+}
+
+// --------------------------------------------------------------------------- read-only panels
+
+async fn connection_activity(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    Ok(Json(panels::activity(&connection).await?))
+}
+
+#[derive(Deserialize)]
+struct TableQuery {
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    table: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    key: String,
+}
+
+async fn connection_ddl(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    Ok(Json(panels::ddl(&connection, &query.schema, &query.table).await?))
+}
+
+async fn connection_indexes(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    Ok(Json(panels::indexes(&connection, &query.schema, &query.table).await?))
+}
+
+async fn connection_db_hints(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    Ok(Json(panels::database_hints(&connection).await?))
+}
+
+async fn connection_wp_info(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    Ok(Json(panels::wp_info(&connection, &query.database).await?))
+}
+
+async fn connection_redis_value(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    Ok(Json(panels::redis_value(&connection, &query.key).await?))
+}
+
+/// The audit trail the window shows: what was written, when, and whether it failed.
+async fn audit_trail(State(app): State<App>, Query(query): Query<HistoryQuery>) -> Api<Value> {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let lines = approvals::audit_tail(&app.store.data_dir().join("audit.log"), limit);
+    Ok(Json(json!({ "entries": lines })))
 }
 
 // --------------------------------------------------------------------------- writes, with a preview and an approval
@@ -1136,6 +1235,17 @@ async fn main() {
         .route("/api/connections/{id}", delete(connection_delete))
         .route("/api/connections/test", post(connection_test))
         .route("/api/connections/{id}/databases", get(connection_databases))
+        .route("/api/connections/{id}/activity", get(connection_activity))
+        .route("/api/connections/{id}/ddl", get(connection_ddl))
+        .route("/api/connections/{id}/indexes", get(connection_indexes))
+        .route("/api/connections/{id}/db-hints", get(connection_db_hints))
+        .route("/api/connections/{id}/wp-info", get(connection_wp_info))
+        .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/audit", get(audit_trail))
+        .route("/api/table/alter", post(table_alter))
+        .route("/api/table/drop", post(table_drop))
+        .route("/api/table/index", post(table_index))
+        .route("/api/table/sql", post(table_sql))
         .route("/api/rows/insert", post(rows_insert))
         .route("/api/rows/update", post(rows_update))
         .route("/api/rows/delete", post(rows_delete))

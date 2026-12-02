@@ -169,6 +169,21 @@ pub fn queue_consume(data_dir: &Path, id: &str, connection_id: &str, statement_d
     save_queue(data_dir, &entries)
 }
 
+/// The last `limit` audit lines, oldest first, so the window scrolls like a log instead of a reversed feed.
+pub fn audit_tail(path: &Path, limit: usize) -> Vec<serde_json::Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<serde_json::Value> = text
+        .lines()
+        .rev()
+        .take(limit)
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    entries.reverse();
+    entries
+}
+
 fn queue(data_dir: &Path) -> Vec<serde_json::Value> {
     match crate::state::read("approvals.json", data_dir) {
         serde_json::Value::Object(map) => map

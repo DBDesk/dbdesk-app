@@ -350,6 +350,11 @@ pub fn target(schema: &str, table: &str, quote: Quote) -> String {
 }
 
 /// SQL Server's identifier quotes.
+/// A single-quoted string literal, for the places a panel has to name a schema or table inside a query.
+pub fn quote_single(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
 pub fn quote_bracket(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
 }
