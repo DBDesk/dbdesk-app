@@ -61,6 +61,39 @@ updates:
     commit-message:
       prefix: deps
 
+  # The engine. This is the one that matters for security: tiberius, oracle, rusqlite and the
+  # rest are linked into the binary a person runs, unlike the npm trees.
+  - package-ecosystem: cargo
+    directory: "/src-sidecar"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:15"
+      timezone: Asia/Kuala_Lumpur
+    open-pull-requests-limit: 3
+    groups:
+      engine-rust:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: deps
+
+  # The Hermes plugin's own backend: a second Python tree, not covered by /backend.
+  - package-ecosystem: pip
+    directory: "/plugin"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:30"
+      timezone: Asia/Kuala_Lumpur
+    open-pull-requests-limit: 3
+    groups:
+      plugin-python:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: deps
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
