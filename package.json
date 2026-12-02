@@ -1,7 +1,7 @@
 {
   "name": "dbdesk-standalone",
   "private": true,
-  "0.16.0",
+  "version": "0.16.0",
   "homepage": "https://dbdesk.app",
   "scripts": {
     "dev": "npm --prefix ui run dev",
