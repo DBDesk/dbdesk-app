@@ -5,6 +5,7 @@
 //! `data/vault.key`, `dbdesk` as associated data, `v1:` plus base64url(nonce ‖ ciphertext+tag).
 
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -24,6 +25,42 @@ const SECRET_FIELDS: [&str; 6] = [
 ];
 
 impl Connection {
+    /// A connection with every field present; the save path starts from it when creating.
+    pub fn blank() -> Connection {
+        Connection {
+            id: "test".into(),
+            name: "test".into(),
+            kind: "postgres".into(),
+            host: "127.0.0.1".into(),
+            port: 1,
+            dbname: "db".into(),
+            user: "u".into(),
+            database: "db".into(),
+            readonly: false,
+            production: false,
+            group: String::new(),
+            password_enc: String::new(),
+            password: None,
+            sslmode: String::new(),
+            mcp_dialect: String::new(),
+            mcp_url: String::new(),
+            mcp_tool: String::new(),
+            mcp_sql_arg: String::new(),
+            mcp_extra_args: String::new(),
+            mcp_token_enc: String::new(),
+            http_url: String::new(),
+            http_dialect: String::new(),
+            http_headers_enc: String::new(),
+            http_sql_arg: String::new(),
+            ssh_host: String::new(),
+            ssh_port: 0,
+            ssh_user: String::new(),
+            ssh_password_enc: String::new(),
+            ssh_password: None,
+            token: None,
+        }
+    }
+
     /// Does this connection expect TLS? `require` and the verify-* modes mean yes; `prefer` means try.
     pub fn ssl(&self) -> bool {
         matches!(
@@ -33,7 +70,7 @@ impl Connection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize)]
 pub struct Connection {
     pub id: String,
     #[serde(default)]
@@ -58,7 +95,7 @@ pub struct Connection {
     pub group: String,
     #[serde(default)]
     pub password_enc: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub password: Option<String>,
     #[serde(default)]
     pub sslmode: String,
@@ -92,7 +129,7 @@ pub struct Connection {
     #[serde(default)]
     pub ssh_password_enc: String,
     /// Same contract as `password`: plain only when the file holds it unsealed, `_enc` otherwise.
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub ssh_password: Option<String>,
     /// Not stored: filled in by `Store::connection` so engines never see a sealed secret.
     #[serde(skip)]
@@ -117,10 +154,11 @@ pub struct PublicConnection {
 #[derive(Clone)]
 pub struct Store {
     home: PathBuf,
-    connections: Vec<Connection>,
+    /// Shared, because axum hands the same store to every request and a save must be visible to the next one.
+    connections: Arc<RwLock<Vec<Connection>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct File {
     #[serde(default)]
     connections: Vec<Connection>,
@@ -141,11 +179,11 @@ impl Store {
         } else {
             Vec::new()
         };
-        Ok(Store { home, connections })
+        Ok(Store { home, connections: Arc::new(RwLock::new(connections)) })
     }
 
     pub fn public_connections(&self) -> Result<Vec<PublicConnection>, String> {
-        self.connections
+        self.rows()
             .iter()
             .map(|connection| {
                 Ok(PublicConnection {
@@ -168,7 +206,7 @@ impl Store {
     /// The stored connection, with its password unsealed when the store holds one.
     pub fn connection(&self, id: &str) -> Result<Connection, String> {
         let mut connection = self
-            .connections
+            .rows()
             .iter()
             .find(|connection| connection.id == id)
             .cloned()
@@ -195,6 +233,69 @@ impl Store {
         }
         let plain = self.decrypt(sealed)?;
         Ok(if plain.is_empty() { None } else { Some(plain) })
+    }
+
+    /// Write the list back. Replacing the file is what makes a save atomic: a crash mid-write cannot leave a
+    /// half-written connections file behind.
+    pub fn save(&mut self, connections: Vec<Connection>) -> Result<(), String> {
+        let path = self.home.join("data").join("connections.json");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        }
+        let temporary = path.with_extension("tmp");
+        // secrets are written sealed: the plain password never reaches the file
+        let sealed: Vec<Connection> = connections
+            .into_iter()
+            .map(|mut connection| {
+                if let Some(password) = connection.password.take() {
+                    connection.password_enc = self.seal(&password).unwrap_or_default();
+                }
+                if let Some(ssh) = connection.ssh_password.take() {
+                    connection.ssh_password_enc = self.seal(&ssh).unwrap_or_default();
+                }
+                connection.token = None;
+                connection
+            })
+            .collect();
+        let payload = serde_json::to_string_pretty(&File { connections: sealed.clone() })
+            .map_err(|error| format!("connections: {error}"))?;
+        std::fs::write(&temporary, payload).map_err(|error| format!("{}: {error}", temporary.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if let Ok(mut guard) = self.connections.write() {
+            *guard = sealed;
+        }
+        Ok(())
+    }
+
+    /// Every stored connection, secrets sealed.
+    pub fn all(&self) -> Vec<Connection> {
+        self.rows()
+    }
+
+    fn rows(&self) -> Vec<Connection> {
+        self.connections.read().map(|guard| guard.clone()).unwrap_or_default()
+    }
+
+    /// A copy that can be handed to `save`, which needs `&mut` for the vault key.
+    pub fn snapshot(&self) -> Store {
+        Store { home: self.home.clone(), connections: Arc::new(RwLock::new(self.rows())) }
+    }
+
+    /// Re-read the file after a save, so every handler sees the connections that are now on disk.
+    pub fn reload(&self) {
+        let path = self.home.join("data").join("connections.json");
+        let fresh = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<File>(&text).map(|file| file.connections).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        if let Ok(mut guard) = self.connections.write() {
+            *guard = fresh;
+        }
     }
 
     /// The folder the sidecar keeps `connections.json`, `vault.key` and `ai.json` in.

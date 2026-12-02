@@ -6,71 +6,11 @@
 //! approved or refused, is written to an audit log with a timestamp, so the question "what changed, and who
 //! said yes" has an answer later.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Approval {
-    pub token: String,
-    pub connection_id: String,
-    pub statement: String,
-    pub digest: String,
-    pub expires_at: u64,
-}
-
-#[derive(Default)]
-pub struct Approvals {
-    issued: Mutex<HashMap<String, Approval>>,
-}
-
-impl Approvals {
-    /// Approve one statement, once, for a short while.
-    pub fn issue(&self, connection_id: &str, statement: &str, ttl: Duration) -> Approval {
-        let digest = digest(connection_id, statement);
-        let now = epoch();
-        let approval = Approval {
-            token: fresh_token(&digest, now),
-            connection_id: connection_id.to_string(),
-            statement: statement.to_string(),
-            digest,
-            expires_at: now + ttl.as_secs(),
-        };
-        if let Ok(mut issued) = self.issued.lock() {
-            issued.insert(approval.token.clone(), approval.clone());
-        }
-        approval
-    }
-
-    /// Take the approval, if this exact statement was approved and the approval has not run out.
-    ///
-    /// A *successful* claim spends it, so an approval is one write and not a key that keeps working. A refused
-    /// claim leaves it alone: a mistyped statement must not burn the approval the user just gave.
-    pub fn claim(&self, token: &str, connection_id: &str, statement: &str) -> Result<Approval, String> {
-        let mut issued = self.issued.lock().map_err(|_| "approvals: lock poisoned")?;
-        let approval = issued
-            .get(token)
-            .ok_or("this statement has no approval, or the approval was already used")?
-            .clone();
-        if approval.expires_at < epoch() {
-            issued.remove(token);
-            return Err("the approval has run out; approve the statement again".into());
-        }
-        if approval.connection_id != connection_id {
-            return Err("the approval was given for a different connection".into());
-        }
-        if approval.digest != digest(connection_id, statement) {
-            return Err("the approval was given for a different statement".into());
-        }
-        issued.remove(token);
-        Ok(approval)
-    }
-}
 
 /// A fingerprint of *this* statement on *this* connection: change either and the approval no longer fits.
 pub fn digest(connection_id: &str, statement: &str) -> String {
@@ -93,15 +33,6 @@ pub fn digest(connection_id: &str, statement: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-fn fresh_token(seed: &str, now: u64) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(seed.as_bytes());
-    hasher.update(now.to_be_bytes());
-    hasher.update(std::process::id().to_be_bytes());
-    let bytes = hasher.finalize();
-    bytes[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub fn epoch() -> u64 {
@@ -136,79 +67,202 @@ pub fn audit_entry(
     })
 }
 
+// --------------------------------------------------------------------------- the queue the UI drives
+//
+// A production write is not just "has an approval token": the UI shows a queue, a human clicks approve or deny,
+// and only then does the statement run. The four functions below are that queue, on disk, so the decision
+// survives a restart of the sidecar.
+
+/// Queue a statement for a human to decide on. Only a production connection needs one.
+pub fn queue_request(
+    data_dir: &Path,
+    connection: &crate::store::Connection,
+    body: &serde_json::Value,
+    sql: &str,
+    action: &str,
+) -> Result<serde_json::Value, String> {
+    if !connection.production {
+        return Err("approvals are only needed for production connections".into());
+    }
+    let mut entries = queue(data_dir);
+    let entry = serde_json::json!({
+        "id": crate::state::fresh_id("a"),
+        "ts": epoch(),
+        "connection_id": connection.id,
+        "connection_name": connection.name,
+        "database": connection.dbname,
+        "schema": body.get("schema").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "table": body.get("table").and_then(serde_json::Value::as_str).unwrap_or(""),
+        "action": action,
+        "sql": sql.chars().take(4000).collect::<String>(),
+        "hash": digest(&connection.id, sql),
+        "status": "pending",
+        "decided_at": serde_json::Value::Null,
+        "used_at": serde_json::Value::Null,
+    });
+    entries.push(entry.clone());
+    // a queue nobody prunes is a log: keep the last 300 decisions, drop the oldest
+    if entries.len() > 300 {
+        let cut = entries.len() - 300;
+        entries.drain(0..cut);
+    }
+    save_queue(data_dir, &entries)?;
+    Ok(entry)
+}
+
+/// The queue, newest first.
+pub fn queue_list(data_dir: &Path, limit: usize) -> Vec<serde_json::Value> {
+    let mut entries = queue(data_dir);
+    entries.reverse();
+    entries.truncate(limit.clamp(1, 200));
+    entries
+}
+
+/// Approve or deny one entry. A decision is final: it cannot be flipped afterwards.
+pub fn queue_decide(data_dir: &Path, id: &str, decision: &str) -> Result<serde_json::Value, String> {
+    if decision != "approve" && decision != "deny" {
+        return Err("decision must be approve or deny".into());
+    }
+    let mut entries = queue(data_dir);
+    let entry = entries
+        .iter_mut()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        .ok_or("approval not found")?;
+    match entry.get("status").and_then(serde_json::Value::as_str) {
+        Some("pending") => {}
+        Some(other) => return Err(format!("approval already {other}")),
+        None => return Err("approval has no status".into()),
+    }
+    let object = entry.as_object_mut().ok_or("approval is not an object")?;
+    object.insert(
+        "status".into(),
+        serde_json::json!(if decision == "approve" { "approved" } else { "denied" }),
+    );
+    object.insert("decided_at".into(), serde_json::json!(epoch()));
+    let decided = entry.clone();
+    save_queue(data_dir, &entries)?;
+    Ok(decided)
+}
+
+/// Spend an approval: it must be approved, unused, for this connection, and for exactly this statement.
+pub fn queue_consume(data_dir: &Path, id: &str, connection_id: &str, statement_digest: &str) -> Result<(), String> {
+    let mut entries = queue(data_dir);
+    let entry = entries
+        .iter_mut()
+        .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        .ok_or("no such approval")?;
+    if entry.get("status").and_then(serde_json::Value::as_str) != Some("approved") {
+        return Err("approve this exact statement first".into());
+    }
+    if entry.get("used_at").map(|value| !value.is_null()).unwrap_or(false) {
+        return Err("this approval was already used".into());
+    }
+    if entry.get("connection_id").and_then(serde_json::Value::as_str) != Some(connection_id) {
+        return Err("the approval was given for a different connection".into());
+    }
+    if entry.get("hash").and_then(serde_json::Value::as_str) != Some(statement_digest) {
+        return Err("approve this exact statement first".into());
+    }
+    if let Some(object) = entry.as_object_mut() {
+        object.insert("used_at".into(), serde_json::json!(epoch()));
+    }
+    save_queue(data_dir, &entries)
+}
+
+fn queue(data_dir: &Path) -> Vec<serde_json::Value> {
+    match crate::state::read("approvals.json", data_dir) {
+        serde_json::Value::Object(map) => map
+            .get("approvals")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        serde_json::Value::Array(items) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn save_queue(data_dir: &Path, entries: &[serde_json::Value]) -> Result<(), String> {
+    crate::state::write("approvals.json", data_dir, &serde_json::json!({ "approvals": entries }))
+        .map_err(|error| error.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_approval_fits_the_statement_it_named_and_no_other() {
-        let approvals = Approvals::default();
-        let approval = approvals.issue("w", "insert into people values (1, 'Ali')", Duration::from_secs(60));
-        assert!(approvals
-            .claim(&approval.token, "w", "insert into people values (1, 'Ali')")
-            .is_ok());
+    fn connection(production: bool) -> crate::store::Connection {
+        let mut connection = crate::store::Connection::blank();
+        connection.production = production;
+        connection
     }
 
     #[test]
-    fn a_refused_claim_does_not_burn_the_approval() {
-        let approvals = Approvals::default();
-        let approval = approvals.issue("w", "insert into t values (1)", Duration::from_secs(60));
-        assert!(approvals.claim(&approval.token, "w", "insert into t values (9)").is_err());
-        assert!(
-            approvals.claim(&approval.token, "w", "insert into t values (1)").is_ok(),
-            "a typo must not spend the approval the user just gave"
-        );
-    }
-
-    #[test]
-    fn a_changed_statement_is_a_different_fingerprint() {
-        let approvals = Approvals::default();
-        let approval = approvals.issue("w", "delete from people where id = 1", Duration::from_secs(60));
-        let error = approvals
-            .claim(&approval.token, "w", "delete from people where id = 2")
-            .expect_err("refused");
-        assert!(error.contains("different statement"), "{error}");
+    fn a_fingerprint_fits_the_statement_it_named_and_no_other() {
+        assert_eq!(digest("w", "delete from t where id = 1"), digest("w", "delete from t where id = 1"));
+        assert_ne!(digest("w", "delete from t where id = 1"), digest("w", "delete from t where id = 2"));
+        assert_ne!(digest("w", "select 1"), digest("other", "select 1"), "the connection is part of it");
     }
 
     #[test]
     fn whitespace_is_not_a_change_of_meaning() {
-        let approvals = Approvals::default();
-        let approval = approvals.issue("w", "insert   into people\n  values (1,'Ali')", Duration::from_secs(60));
-        assert!(approvals.claim(&approval.token, "w", "insert into people values (1,'Ali')").is_ok());
+        assert_eq!(digest("w", "insert   into t\n  values (1,'a')"), digest("w", "insert into t values (1,'a')"));
     }
 
     #[test]
-    fn an_approval_is_spent_once() {
-        let approvals = Approvals::default();
-        let approval = approvals.issue("w", "insert into t values (1)", Duration::from_secs(60));
-        assert!(approvals.claim(&approval.token, "w", "insert into t values (1)").is_ok());
-        let error = approvals
-            .claim(&approval.token, "w", "insert into t values (1)")
-            .expect_err("cannot be used twice");
-        assert!(error.contains("already used"), "{error}");
+    fn a_production_connection_can_queue_a_statement_for_a_human() {
+        let dir = tempfile::tempdir().expect("temp");
+        let entry = queue_request(dir.path(), &connection(true), &serde_json::json!({}), "delete from t", "delete").expect("queued");
+        assert_eq!(entry["status"], serde_json::json!("pending"));
+        assert_eq!(queue_list(dir.path(), 10).len(), 1);
     }
 
     #[test]
-    fn an_expired_approval_does_not_run() {
-        let approvals = Approvals::default();
-        let mut approval = approvals.issue("w", "insert into t values (1)", Duration::from_secs(0));
-        approval.expires_at = epoch().saturating_sub(1);
-        if let Ok(mut issued) = approvals.issued.lock() {
-            issued.insert(approval.token.clone(), approval.clone());
-        }
-        let error = approvals
-            .claim(&approval.token, "w", "insert into t values (1)")
-            .expect_err("expired");
-        assert!(error.contains("run out"), "{error}");
+    fn a_non_production_connection_has_nothing_to_approve() {
+        let dir = tempfile::tempdir().expect("temp");
+        assert!(queue_request(dir.path(), &connection(false), &serde_json::json!({}), "delete from t", "delete").is_err());
     }
 
     #[test]
-    fn an_approval_for_one_connection_does_not_work_on_another() {
-        let approvals = Approvals::default();
-        let approval = approvals.issue("w", "insert into t values (1)", Duration::from_secs(60));
-        let error = approvals
-            .claim(&approval.token, "other", "insert into t values (1)")
-            .expect_err("wrong connection");
-        assert!(error.contains("different connection"), "{error}");
+    fn a_decision_is_final() {
+        let dir = tempfile::tempdir().expect("temp");
+        let entry = queue_request(dir.path(), &connection(true), &serde_json::json!({}), "delete from t", "delete").expect("queued");
+        let id = entry["id"].as_str().unwrap_or_default().to_string();
+        queue_decide(dir.path(), &id, "approve").expect("approved");
+        assert!(queue_decide(dir.path(), &id, "deny").is_err(), "a decision cannot be flipped");
+    }
+
+    #[test]
+    fn an_approved_statement_can_be_spent_once() {
+        let dir = tempfile::tempdir().expect("temp");
+        let sql = "delete from t where id = 1";
+        let connection = connection(true);
+        let entry = queue_request(dir.path(), &connection, &serde_json::json!({}), sql, "delete").expect("queued");
+        let id = entry["id"].as_str().unwrap_or_default().to_string();
+        queue_decide(dir.path(), &id, "approve").expect("approved");
+        queue_consume(dir.path(), &id, &connection.id, &digest(&connection.id, sql)).expect("spent");
+        let second = queue_consume(dir.path(), &id, &connection.id, &digest(&connection.id, sql)).expect_err("refused");
+        assert!(second.contains("already used"), "{second}");
+    }
+
+    #[test]
+    fn an_approval_does_not_cover_a_different_statement() {
+        let dir = tempfile::tempdir().expect("temp");
+        let connection = connection(true);
+        let entry = queue_request(dir.path(), &connection, &serde_json::json!({}), "delete from t where id = 1", "delete").expect("queued");
+        let id = entry["id"].as_str().unwrap_or_default().to_string();
+        queue_decide(dir.path(), &id, "approve").expect("approved");
+        let refused = queue_consume(dir.path(), &id, &connection.id, &digest(&connection.id, "delete from t where id = 2"))
+            .expect_err("refused");
+        assert!(refused.contains("exact statement"), "{refused}");
+    }
+
+    #[test]
+    fn a_denied_statement_cannot_run() {
+        let dir = tempfile::tempdir().expect("temp");
+        let connection = connection(true);
+        let entry = queue_request(dir.path(), &connection, &serde_json::json!({}), "delete from t", "delete").expect("queued");
+        let id = entry["id"].as_str().unwrap_or_default().to_string();
+        queue_decide(dir.path(), &id, "deny").expect("denied");
+        assert!(queue_consume(dir.path(), &id, &connection.id, &digest(&connection.id, "delete from t")).is_err());
     }
 }

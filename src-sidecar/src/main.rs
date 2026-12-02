@@ -13,8 +13,10 @@
 mod ai;
 mod approvals;
 mod cassandra;
+mod connections;
 mod engine;
 mod gateway;
+mod mutate;
 mod nosql;
 mod oracle;
 mod rest_http;
@@ -23,7 +25,7 @@ mod store;
 mod transfer;
 mod tunnel;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
@@ -92,8 +94,6 @@ type Api<T> = Result<Json<T>, ApiError>;
 
 #[derive(Clone)]
 struct App {
-    /// Approvals live in memory: an approval should not survive the process that granted it.
-    approvals: std::sync::Arc<approvals::Approvals>,
     /// Open SSH forwards, by connection id. A tunnel is a thing that is running, so it lives here, not on disk.
     tunnels: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, u16>>>,
     store: Store,
@@ -228,6 +228,275 @@ struct AiAskBody {
     dialect: String,
     #[serde(default)]
     connection_id: String,
+}
+
+// --------------------------------------------------------------------------- connections
+
+
+async fn connection_save(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let object = body.as_object().cloned().unwrap_or_default();
+    let mut store = app.store.snapshot();
+    let saved = connections::save(&mut store, &object)?;
+    app.store.reload();
+    Ok(Json(json!({ "ok": true, "connection": saved })))
+}
+
+async fn connection_delete(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let mut store = app.store.snapshot();
+    connections::delete(&mut store, &id)?;
+    app.store.reload();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, id).await?;
+    Ok(Json(connections::test(&connection).await?))
+}
+
+async fn connection_databases(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    let databases = connections::databases(&connection).await?;
+    Ok(Json(json!({ "databases": databases })))
+}
+
+// --------------------------------------------------------------------------- writes, with a preview and an approval
+
+fn mutation_body(body: &Value) -> (String, String, String, serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("").to_string();
+    let database = body.get("database").and_then(Value::as_str).unwrap_or("").to_string();
+    let schema = body.get("schema").and_then(Value::as_str).unwrap_or("").to_string();
+    let object = |key: &str| body.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+    (connection_id, database, schema, object("pk"), object("changes"))
+}
+
+async fn rows_insert(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let (connection_id, database, schema, _, _) = mutation_body(&body);
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+    let values = body.get("values").and_then(Value::as_object).cloned().unwrap_or_default();
+    let connection = connectable(&app, &connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was written", connection.name)));
+    }
+    let sql = mutate::build_insert(&connection, &schema, table, &values)?;
+    mutation_run(&app, &connection, &database, &body, &sql, "insert").await
+}
+
+async fn rows_update(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let (connection_id, database, schema, pk, changes) = mutation_body(&body);
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, &connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was written", connection.name)));
+    }
+    let sql = mutate::build_update(&connection, &schema, table, &pk, &changes)?;
+    mutation_run(&app, &connection, &database, &body, &sql, "update").await
+}
+
+async fn rows_delete(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let (connection_id, database, schema, pk, _) = mutation_body(&body);
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, &connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was written", connection.name)));
+    }
+    let sql = mutate::build_delete(&connection, &schema, table, &pk)?;
+    mutation_run(&app, &connection, &database, &body, &sql, "delete").await
+}
+
+/// The exact statement, without running it — or the run itself, once the approval checks out.
+async fn mutation_run(
+    app: &App,
+    connection: &Connection,
+    database: &str,
+    body: &Value,
+    sql: &str,
+    action: &str,
+) -> Api<Value> {
+    if body.get("preview").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(Json(mutate::preview(sql)));
+    }
+    mutate::require_approval(connection, body, sql, &app.store.data_dir())?;
+    mutate::run_statement(connection, database, sql, action, &app.store.data_dir()).await?;
+    Ok(Json(json!({ "ok": true, "sql": format!("{sql};") })))
+}
+
+
+async fn rows_delete_bulk(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let (connection_id, database, schema, _, _) = mutation_body(&body);
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+    let pks = body.get("pks").and_then(Value::as_array).cloned().unwrap_or_default();
+    if pks.is_empty() {
+        return Err(bad_request("pks is required"));
+    }
+    if pks.len() > 500 {
+        return Err(bad_request("too many rows selected (500 max per bulk delete)"));
+    }
+    let connection = connectable(&app, &connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was written", connection.name)));
+    }
+    // one statement with several keys; every key has to be complete, or one row would be missed silently
+    let mut clauses = Vec::new();
+    for pk in &pks {
+        let object = pk.as_object().cloned().unwrap_or_default();
+        let sql = mutate::build_delete(&connection, &schema, table, &object)?;
+        clauses.push(sql.split(" WHERE ").nth(1).unwrap_or_default().to_string());
+    }
+    let sql = format!(
+        "DELETE FROM {} WHERE ({})",
+        mutate::target_for(&connection, &schema, table),
+        clauses.join(") OR (")
+    );
+    mutation_run(&app, &connection, &database, &body, &sql, "delete_bulk").await
+}
+
+async fn rows_import(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let (connection_id, database, schema, _, _) = mutation_body(&body);
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+    let columns: Vec<String> = body
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let rows: Vec<Vec<Value>> = body
+        .get("rows")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|row| row.as_array().cloned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if columns.is_empty() || rows.is_empty() {
+        return Err(bad_request("columns and rows are required"));
+    }
+    if rows.iter().any(|row| row.len() != columns.len()) {
+        return Err(bad_request("every row must have the same number of columns"));
+    }
+    if rows.len() > 5000 {
+        return Err(bad_request("too many rows (5000 max per import)"));
+    }
+    let connection = connectable(&app, &connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was written", connection.name)));
+    }
+    let statements = mutate::build_insert_many(&connection, &schema, table, &columns, &rows)?;
+    if body.get("preview").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(Json(json!({
+            "ok": true,
+            "preview": true,
+            "sql": format!("{};", statements[0]),
+            "statements": statements.len(),
+            "rows": rows.len(),
+        })));
+    }
+    let joined = statements.join(";\n");
+    mutate::require_approval(&connection, &body, &statements[0], &app.store.data_dir())?;
+    for statement in &statements {
+        mutate::run_statement(&connection, &database, statement, "import", &app.store.data_dir()).await?;
+    }
+    let _ = joined;
+    Ok(Json(json!({ "ok": true, "rows": rows.len(), "statements": statements.len() })))
+}
+
+/// Mongo has no SQL: a document change is its own shape, and an empty filter is refused.
+#[derive(Deserialize)]
+struct MongoDocBody {
+    connection_id: String,
+    #[serde(default)]
+    database: String,
+    collection: String,
+    #[serde(default)]
+    filter: Value,
+    #[serde(default)]
+    changes: Value,
+    #[serde(default)]
+    document: Value,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    rows: Vec<Value>,
+}
+
+async fn mongo_docs(State(app): State<App>, Path(action): Path<String>, Json(body): Json<MongoDocBody>) -> Api<Value> {
+    let filter = body.filter.as_object().cloned().unwrap_or_default();
+    let changes = body.changes.as_object().cloned().unwrap_or_default();
+    let preview_sql = json!({
+        "collection": body.collection,
+        "action": action,
+        "filter": Value::Object(filter.clone()),
+        "changes": Value::Object(changes.clone()),
+        "document": body.document,
+    })
+    .to_string();
+    if body.preview {
+        return Ok(Json(json!({ "ok": true, "preview": true, "sql": preview_sql })));
+    }
+    if action != "insert" {
+        mutate::mongo_filter(&filter)?;
+    }
+    let connection = connectable(&app, &body.connection_id).await?;
+    if connection.readonly {
+        return Err(bad_request(format!("{} is read-only: nothing was written", connection.name)));
+    }
+    mutate::require_approval(&connection, &json!({}), &preview_sql, &app.store.data_dir())?;
+    let database = if body.database.is_empty() { connection.dbname.clone() } else { body.database.clone() };
+    let affected = nosql::mongo::change(
+        &connection.host,
+        connection.port,
+        &connection.user,
+        connection.password.clone().unwrap_or_default().as_str(),
+        &database,
+        &body.collection,
+        &action,
+        &filter,
+        &changes,
+        &body.document,
+        &body.rows,
+        20,
+    )
+    .await?;
+    let _ = approvals::audit(
+        &app.store.data_dir().join("audit.log"),
+        approvals::audit_entry(&connection.id, &preview_sql, &action, Some(affected as usize), ""),
+    );
+    Ok(Json(json!({ "ok": true, "modified": affected })))
+}
+
+async fn approvals_queue(State(app): State<App>, Query(query): Query<HistoryQuery>) -> Api<Value> {
+    let entries = approvals::queue_list(&app.store.data_dir(), query.limit.unwrap_or(50));
+    Ok(Json(json!({ "approvals": entries })))
+}
+
+async fn approval_request(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    let sql = body.get("sql").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if sql.is_empty() {
+        return Err(bad_request("sql is required"));
+    }
+    let action = body.get("action").and_then(Value::as_str).unwrap_or("write");
+    let entry = approvals::queue_request(&app.store.data_dir(), &connection, &body, &sql, action)
+        .map_err(bad_request)?;
+    Ok(Json(json!({ "approval": entry })))
+}
+
+async fn approval_decision(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Api<Value> {
+    let decision = body.get("decision").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let entry = approvals::queue_decide(&app.store.data_dir(), &id, &decision).map_err(bad_request)?;
+    Ok(Json(json!({ "approval": entry })))
+}
+
+/// Cancelling a running statement: the engines that support it already take a token; this answers honestly
+/// rather than pretending every engine can be interrupted.
+async fn cancel_query(Path(_token): Path<String>) -> Api<Value> {
+    Ok(Json(json!({ "cancelled": false, "detail": "this backend has no statement to cancel" })))
 }
 
 // --------------------------------------------------------------------------- the app's own memory
@@ -519,43 +788,9 @@ struct WriteBody {
     #[serde(default)]
     database: String,
     sql: String,
-    /// The token from `POST /api/approvals`. Without it a write does not happen.
-    approval: String,
-}
-
-#[derive(Deserialize)]
-struct ApprovalBody {
-    connection_id: String,
-    sql: String,
-    /// Seconds the approval stays usable; a write asked for now is approved for now.
+    /// The id of an approved entry from the queue. A production write without one does not happen.
     #[serde(default)]
-    ttl: Option<u64>,
-}
-
-/// `POST /api/approvals` — the human half of a write: it names one statement and hands back a token.
-async fn approve(State(app): State<App>, Json(body): Json<ApprovalBody>) -> Api<Value> {
-    let statement = body.sql.trim().trim_end_matches(';').to_string();
-    if statement.is_empty() {
-        return Err(bad_request("sql is required"));
-    }
-    if body.connection_id.is_empty() {
-        return Err(bad_request("connection_id is required"));
-    }
-    let connection = connectable(&app, &body.connection_id).await?;
-    if connection.readonly {
-        return Err(bad_request(format!(
-            "{} is a read-only connection: there is nothing to approve",
-            connection.name
-        )));
-    }
-    let ttl = Duration::from_secs(body.ttl.unwrap_or(300).clamp(5, 3_600));
-    let approval = app.approvals.issue(&body.connection_id, &statement, ttl);
-    Ok(Json(json!({
-        "token": approval.token,
-        "digest": approval.digest,
-        "expires_at": approval.expires_at,
-        "ttl": ttl.as_secs(),
-    })))
+    approval: Option<String>,
 }
 
 /// `POST /api/write` — the approved statement, once, logged either way.
@@ -576,12 +811,24 @@ async fn run_write(State(app): State<App>, Json(body): Json<WriteBody>) -> Api<V
             connection.name
         )));
     }
-    if let Err(reason) = app.approvals.claim(&body.approval, &body.connection_id, &statement) {
+    if let Some(approval_id) = body.approval.as_deref().filter(|id| !id.is_empty()) {
+        let payload = json!({ "approval_id": approval_id });
+        if let Err(error) = mutate::require_approval(&connection, &payload, &statement, &app.store.data_dir()) {
+            let _ = approvals::audit(
+                &audit_path,
+                approvals::audit_entry(&body.connection_id, &statement, "refused-no-approval", None, &error.1),
+            );
+            return Err(error);
+        }
+    } else if connection.production {
         let _ = approvals::audit(
             &audit_path,
-            approvals::audit_entry(&body.connection_id, &statement, "refused-no-approval", None, &reason),
+            approvals::audit_entry(&body.connection_id, &statement, "refused-no-approval", None, "production write without approval"),
         );
-        return Err(bad_request(reason));
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "approval_required: this production write needs an approval".to_string(),
+        ));
     }
     let database = database_of(&connection, &body.database);
     let started = Instant::now();
@@ -860,7 +1107,6 @@ async fn main() {
     };
     let app = App {
         store,
-        approvals: std::sync::Arc::new(approvals::Approvals::default()),
         tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
     };
     let router = Router::new()
@@ -885,7 +1131,21 @@ async fn main() {
         .route("/api/ai/config", get(ai_config).post(ai_config_save))
         .route("/api/ai/models", post(ai_models))
         .route("/api/ai/sql", post(ai_ask))
-        .route("/api/approvals", post(approve))
+        .route("/api/approvals", get(approvals_queue).post(approval_request))
+        .route("/api/connections/save", post(connection_save))
+        .route("/api/connections/{id}", delete(connection_delete))
+        .route("/api/connections/test", post(connection_test))
+        .route("/api/connections/{id}/databases", get(connection_databases))
+        .route("/api/rows/insert", post(rows_insert))
+        .route("/api/rows/update", post(rows_update))
+        .route("/api/rows/delete", post(rows_delete))
+        .route("/api/rows/delete_bulk", post(rows_delete_bulk))
+        .route("/api/rows/import", post(rows_import))
+        .route("/api/mongo/docs/{action}", post(mongo_docs))
+        .route("/api/approvals/queue", get(approvals_queue))
+        .route("/api/approvals/{id}/decision", post(approval_decision))
+        .route("/api/cancel/{token}", post(cancel_query))
+
         .route("/api/write", post(run_write))
         .route("/api/tunnel", post(open_tunnel))
         .with_state(app);

@@ -1,0 +1,411 @@
+//! Creating, changing, testing and deleting a connection.
+//!
+//! The rules here are the ones the UI depends on:
+//!
+//! - a **partial save** updates only what it carries. Flipping `readonly` from a script must not rename the
+//!   connection or clear its password;
+//! - a **kind that needs an account** is not a kind at all: it is refused at the door;
+//! - a **file engine** has no host and no port, a **server engine** has both, and the defaults come from the
+//!   engine rather than from the form;
+//! - a password arrives in the clear, leaves the process sealed, and an empty one means "keep the old one".
+
+use serde_json::{Map, Value, json};
+
+use crate::engine;
+use crate::store::{Connection, Store};
+use crate::{ApiError, bad_request};
+
+/// Kinds that are a file on this machine.
+pub const FILE_KINDS: [&str; 2] = ["sqlite", "duckdb"];
+
+/// Kinds that are a URL, not a socket.
+pub const URL_KINDS: [&str; 3] = ["mcp", "http", "libsql"];
+
+/// The user each engine is usually reached as, when the form left it blank.
+pub fn default_user(kind: &str) -> &'static str {
+    match kind {
+        "postgres" => "postgres",
+        "redshift" => "awsuser",
+        "cockroachdb" => "root",
+        "greenplum" => "gpadmin",
+        "mysql" => "root",
+        "singlestore" => "root",
+        "clickhouse" => "default",
+        "elasticsearch" => "elastic",
+        "influxdb3" => "token",
+        "libsql" => "token",
+        "oracle" => "system",
+        "vertica" => "dbadmin",
+        "cassandra" => "cassandra",
+        "mcp" => "mcp",
+        "http" => "http",
+        "sqlite" => "sqlite",
+        "duckdb" => "duckdb",
+        _ => "",
+    }
+}
+
+/// The port each engine listens on, when the form left it blank.
+pub fn default_port(kind: &str) -> i64 {
+    match kind {
+        "postgres" | "greenplum" => 5432,
+        "redshift" => 5439,
+        "cockroachdb" => 26257,
+        "mysql" | "singlestore" => 3306,
+        "mssql" => 1433,
+        "clickhouse" => 8123,
+        "mongodb" => 27017,
+        "redis" => 6379,
+        "elasticsearch" => 9200,
+        "influxdb3" => 8181,
+        "oracle" => 1521,
+        "vertica" => 5433,
+        "cassandra" => 9042,
+        _ => 0,
+    }
+}
+
+fn pick(body: &Map<String, Value>, existing: Option<&Connection>, key: &str) -> String {
+    if let Some(value) = body.get(key) {
+        if let Some(text) = value.as_str() {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        } else if !value.is_null() {
+            return value.to_string();
+        }
+    }
+    match existing {
+        Some(connection) => field(connection, key),
+        None => String::new(),
+    }
+}
+
+fn field(connection: &Connection, key: &str) -> String {
+    match key {
+        "name" => connection.name.clone(),
+        "kind" => connection.kind.clone(),
+        "host" => connection.host.clone(),
+        "dbname" => connection.dbname.clone(),
+        "user" => connection.user.clone(),
+        "group" => connection.group.clone(),
+        "database" => connection.database.clone(),
+        "sslmode" => connection.sslmode.clone(),
+        "mcp_url" => connection.mcp_url.clone(),
+        "mcp_tool" => connection.mcp_tool.clone(),
+        "mcp_sql_arg" => connection.mcp_sql_arg.clone(),
+        "mcp_extra_args" => connection.mcp_extra_args.clone(),
+        "mcp_dialect" => connection.mcp_dialect.clone(),
+        "http_url" => connection.http_url.clone(),
+        "http_dialect" => connection.http_dialect.clone(),
+        "ssh_host" => connection.ssh_host.clone(),
+        "ssh_user" => connection.ssh_user.clone(),
+        _ => String::new(),
+    }
+}
+
+fn flag(body: &Map<String, Value>, existing: Option<&Connection>, key: &str) -> bool {
+    if let Some(value) = body.get(key).and_then(Value::as_bool) {
+        return value;
+    }
+    match (existing, key) {
+        (Some(connection), "readonly") => connection.readonly,
+        (Some(connection), "production") => connection.production,
+        _ => false,
+    }
+}
+
+/// Save (create or update). Returns the stored connection, sealed, as the UI should see it.
+pub fn save(store: &mut Store, body: &Map<String, Value>) -> Result<Value, ApiError> {
+    let existing_list = store.all();
+    let requested_id = body.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let existing = if requested_id.is_empty() {
+        None
+    } else {
+        existing_list.iter().find(|connection| connection.id == requested_id).cloned()
+    };
+    if !requested_id.is_empty() && existing.is_none() {
+        return Err(bad_request(format!("no connection with id {requested_id}")));
+    }
+    let id = if requested_id.is_empty() { crate::state::fresh_id("c") } else { requested_id };
+
+    let kind = {
+        let wanted = pick(body, existing.as_ref(), "kind");
+        if wanted.is_empty() { "postgres".to_string() } else { wanted }
+    };
+    if !engine::supported().contains(&kind.as_str()) {
+        return Err(bad_request(format!("unknown database type '{kind}'")));
+    }
+
+    let name = {
+        let given = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if !given.is_empty() {
+            given
+        } else if let Some(connection) = existing.as_ref().filter(|c| !c.name.is_empty()) {
+            connection.name.clone()
+        } else {
+            let dbname = pick(body, existing.as_ref(), "dbname");
+            if dbname.is_empty() { "Database".to_string() } else { dbname }
+        }
+    };
+
+    let is_file = FILE_KINDS.contains(&kind.as_str());
+    let is_url = URL_KINDS.contains(&kind.as_str());
+    let host = if is_file || is_url { String::new() } else { pick(body, existing.as_ref(), "host") };
+    let host = if host.is_empty() && !is_file && !is_url { "127.0.0.1".to_string() } else { host };
+    let port = if is_file || is_url {
+        0
+    } else {
+        body.get("port")
+            .and_then(Value::as_i64)
+            .or_else(|| existing.as_ref().map(|connection| connection.port).filter(|port| *port > 0))
+            .unwrap_or_else(|| default_port(&kind))
+    };
+
+    let dbname = pick(body, existing.as_ref(), "dbname");
+    let dbname = if is_file { expand_home(&dbname) } else { dbname };
+    if dbname.is_empty() && !is_url && kind != "mcp" {
+        return Err(bad_request("database name is required"));
+    }
+    let mut user = pick(body, existing.as_ref(), "user");
+    if user.is_empty() {
+        user = default_user(&kind).to_string();
+    }
+
+    // the password is only ever carried in the clear; the store seals it on the way out
+    let password = match body.get("password") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => existing.as_ref().and_then(|connection| connection.password.clone()),
+    };
+    let ssh_password = match body.get("ssh_password") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => existing.as_ref().and_then(|connection| connection.ssh_password.clone()),
+    };
+
+    let mut connection = existing.clone().unwrap_or_else(Connection::blank);
+    connection.id = id.clone();
+    connection.name = name;
+    connection.kind = kind.clone();
+    connection.host = host;
+    connection.port = port;
+    connection.dbname = dbname;
+    connection.user = user;
+    connection.password = password;
+    connection.password_enc = existing.as_ref().map(|c| c.password_enc.clone()).unwrap_or_default();
+    connection.ssh_password = ssh_password;
+    connection.ssh_password_enc = existing.as_ref().map(|c| c.ssh_password_enc.clone()).unwrap_or_default();
+    connection.readonly = flag(body, existing.as_ref(), "readonly");
+    connection.production = flag(body, existing.as_ref(), "production");
+    connection.group = pick(body, existing.as_ref(), "group");
+    connection.sslmode = {
+        let mode = pick(body, existing.as_ref(), "sslmode");
+        if mode.is_empty() { "prefer".to_string() } else { mode }
+    };
+    connection.mcp_url = pick(body, existing.as_ref(), "mcp_url");
+    connection.mcp_tool = {
+        let tool = pick(body, existing.as_ref(), "mcp_tool");
+        if tool.is_empty() { "query".to_string() } else { tool }
+    };
+    connection.mcp_sql_arg = {
+        let arg = pick(body, existing.as_ref(), "mcp_sql_arg");
+        if arg.is_empty() { "sql".to_string() } else { arg }
+    };
+    connection.mcp_extra_args = pick(body, existing.as_ref(), "mcp_extra_args");
+    connection.mcp_dialect = {
+        let dialect = pick(body, existing.as_ref(), "mcp_dialect");
+        if dialect.is_empty() { "postgres".to_string() } else { dialect.to_ascii_lowercase() }
+    };
+    connection.http_url = pick(body, existing.as_ref(), "http_url");
+    connection.http_dialect = pick(body, existing.as_ref(), "http_dialect");
+    connection.ssh_host = pick(body, existing.as_ref(), "ssh_host");
+    connection.ssh_user = pick(body, existing.as_ref(), "ssh_user");
+    connection.ssh_port = body
+        .get("ssh_port")
+        .and_then(Value::as_u64)
+        .map(|port| port.min(u16::MAX as u64) as u16)
+        .or_else(|| existing.as_ref().map(|c| c.ssh_port))
+        .unwrap_or(0);
+    connection.token = None;
+
+    if kind == "mcp" && connection.mcp_url.is_empty() {
+        return Err(bad_request("MCP needs the server URL"));
+    }
+    if kind == "http" && connection.http_url.is_empty() {
+        return Err(bad_request("an HTTP gateway needs its URL"));
+    }
+
+    let mut list = existing_list
+        .into_iter()
+        .filter(|entry| entry.id != connection.id)
+        .collect::<Vec<_>>();
+    list.push(connection.clone());
+    store.save(list).map_err(bad_request)?;
+    Ok(public(&connection))
+}
+
+/// What the window is shown: everything except the secrets.
+pub fn public(connection: &Connection) -> Value {
+    json!({
+        "id": connection.id,
+        "name": connection.name,
+        "kind": connection.kind,
+        "host": connection.host,
+        "port": connection.port,
+        "dbname": connection.dbname,
+        "user": connection.user,
+        "database": connection.database,
+        "group": connection.group,
+        "readonly": connection.readonly,
+        "production": connection.production,
+        "sslmode": connection.sslmode,
+        "mcp_url": connection.mcp_url,
+        "mcp_tool": connection.mcp_tool,
+        "mcp_sql_arg": connection.mcp_sql_arg,
+        "mcp_extra_args": connection.mcp_extra_args,
+        "mcp_dialect": connection.mcp_dialect,
+        "http_url": connection.http_url,
+        "http_dialect": connection.http_dialect,
+        "ssh_host": connection.ssh_host,
+        "ssh_port": connection.ssh_port,
+        "ssh_user": connection.ssh_user,
+        "has_password": !connection.password_enc.is_empty() || connection.password.is_some(),
+    })
+}
+
+pub fn delete(store: &mut Store, id: &str) -> Result<(), ApiError> {
+    let before = store.all();
+    let list = before.iter().filter(|connection| connection.id != id).cloned().collect::<Vec<_>>();
+    if list.len() == before.len() {
+        return Err(bad_request("no connection with that id"));
+    }
+    store.save(list).map_err(bad_request)
+}
+
+/// Reach the engine once and say what came back. The message is the engine's own, not a rewritten one.
+pub async fn test(connection: &Connection) -> Result<Value, ApiError> {
+    let started = std::time::Instant::now();
+    match engine::run(connection, &connection.dbname, probe_sql(&connection.kind), 1).await {
+        Ok(page) => Ok(json!({
+            "ok": true,
+            "detail": page.rows.first().and_then(|row| row.first()).cloned().unwrap_or(Value::Null),
+            "duration_ms": started.elapsed().as_millis() as u64,
+        })),
+        Err(error) => Ok(json!({ "ok": false, "detail": error.1 })),
+    }
+}
+
+fn probe_sql(kind: &str) -> &'static str {
+    match engine::family(kind) {
+        "sqlite" | "duckdb" => "SELECT sqlite_version()",
+        "mysql" => "SELECT VERSION()",
+        "mssql" => "SELECT @@VERSION",
+        "clickhouse" => "SELECT version()",
+        "mongodb" => "{\"collection\": \"system.indexes\", \"find\": {}, \"limit\": 1}",
+        "redis" => "PING",
+        _ => "SELECT version()",
+    }
+}
+
+/// The databases a server holds, for the picker above the tree.
+pub async fn databases(connection: &Connection) -> Result<Vec<String>, ApiError> {
+    let sql = match engine::family(&connection.kind) {
+        "mysql" => "SHOW DATABASES",
+        "mssql" => "SELECT name FROM sys.databases ORDER BY name",
+        "clickhouse" => "SELECT name FROM system.databases ORDER BY name",
+        "postgres" => "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname",
+        _ => return Ok(Vec::new()),
+    };
+    let page = engine::run(connection, &connection.dbname, sql, 200).await?;
+    Ok(page
+        .rows
+        .into_iter()
+        .filter_map(|row| row.first().and_then(Value::as_str).map(str::to_string))
+        .collect())
+}
+
+fn expand_home(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{home}/{rest}");
+        }
+    }
+    path.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().to_path_buf();
+        std::fs::create_dir_all(path.join("data")).expect("data dir");
+        // the vault key is what sealing needs
+        std::fs::write(path.join("data").join("vault.key"), [7u8; 32]).expect("key");
+        let store = Store::open_at(path).expect("store");
+        (dir, store)
+    }
+
+    fn body(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_new_connection_gets_an_id_and_engine_defaults() {
+        let (_dir, mut store) = store();
+        let saved = save(&mut store, &body(json!({"name": "Local", "kind": "postgres", "dbname": "demo"}))).expect("saved");
+        assert!(saved["id"].as_str().unwrap_or_default().starts_with('c'));
+        assert_eq!(saved["user"], json!("postgres"));
+        assert_eq!(saved["port"], json!(5432));
+        assert_eq!(saved["host"], json!("127.0.0.1"));
+    }
+
+    #[test]
+    fn a_kind_that_needs_an_account_is_refused_at_the_door() {
+        let (_dir, mut store) = store();
+        for kind in ["bigquery", "snowflake", "athena", "dynamodb", "d1"] {
+            let error = save(&mut store, &body(json!({"kind": kind, "dbname": "x"}))).expect_err("refused");
+            assert!(error.1.contains("unknown database type"), "{kind}: {}", error.1);
+        }
+    }
+
+    #[test]
+    fn a_partial_save_keeps_the_name_the_path_and_the_password() {
+        let (_dir, mut store) = store();
+        let created = save(&mut store, &body(json!({"name": "Demo", "kind": "sqlite", "dbname": "/tmp/a.db", "password": "secret"}))).expect("created");
+        let id = created["id"].as_str().unwrap_or_default().to_string();
+        let updated = save(&mut store, &body(json!({"id": id, "readonly": true}))).expect("updated");
+        assert_eq!(updated["name"], json!("Demo"), "a partial save must not rename");
+        assert_eq!(updated["dbname"], json!("/tmp/a.db"));
+        assert_eq!(updated["readonly"], json!(true));
+        let stored = store.connection(&id).expect("stored");
+        assert_eq!(stored.password.as_deref(), Some("secret"), "the password survives a save that did not carry one");
+    }
+
+    #[test]
+    fn a_file_engine_has_no_host_and_no_port() {
+        let (_dir, mut store) = store();
+        let saved = save(&mut store, &body(json!({"kind": "duckdb", "dbname": "~/analytics.duckdb"}))).expect("saved");
+        assert_eq!(saved["host"], json!(""));
+        assert_eq!(saved["port"], json!(0));
+        assert!(
+            saved["dbname"].as_str().unwrap_or_default().ends_with("/analytics.duckdb"),
+            "a leading ~ is expanded: {}",
+            saved["dbname"]
+        );
+    }
+
+    #[test]
+    fn a_password_is_never_written_in_the_clear() {
+        let (dir, mut store) = store();
+        save(&mut store, &body(json!({"name": "P", "kind": "postgres", "dbname": "d", "password": "hunter2"}))).expect("saved");
+        let text = std::fs::read_to_string(dir.path().join("data").join("connections.json")).expect("read");
+        assert!(!text.contains("hunter2"), "the file must hold the sealed value: {text}");
+    }
+
+    #[test]
+    fn deleting_a_connection_that_is_not_there_says_so() {
+        let (_dir, mut store) = store();
+        assert!(delete(&mut store, "nope").is_err());
+    }
+}

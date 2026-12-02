@@ -264,6 +264,73 @@ pub mod mongo {
         Ok(Page { columns, rows, truncated })
     }
 
+
+    /// Apply a document change. Mongo has no SQL, so "one statement" here is one operation on one collection.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn change(
+        host: &str,
+        port: i64,
+        user: &str,
+        password: &str,
+        database: &str,
+        collection: &str,
+        action: &str,
+        filter: &serde_json::Map<String, Value>,
+        changes: &serde_json::Map<String, Value>,
+        document: &Value,
+        documents: &[Value],
+        timeout: u64,
+    ) -> Result<i64, ApiError> {
+        let client = client(host, port, user, password, database, timeout).await?;
+        let db = if database.is_empty() { "test" } else { database };
+        let handle = client.database(db).collection::<Document>(collection);
+        let filter_doc: Document = serde_json::from_value(Value::Object(filter.clone()))
+            .map_err(|_| bad_request("the filter must be a JSON object"))?;
+        match action {
+            "insert" => {
+                let mut docs: Vec<Document> = Vec::new();
+                if documents.is_empty() {
+                    docs.push(
+                        serde_json::from_value(document.clone())
+                            .map_err(|_| bad_request("the document must be a JSON object"))?,
+                    );
+                } else {
+                    for item in documents {
+                        docs.push(
+                            serde_json::from_value(item.clone())
+                                .map_err(|_| bad_request("every document must be a JSON object"))?,
+                        );
+                    }
+                }
+                let result = handle
+                    .insert_many(docs)
+                    .await
+                    .map_err(|error| internal("MongoDB", error))?;
+                Ok(result.inserted_ids.len() as i64)
+            }
+            "update" => {
+                if changes.is_empty() {
+                    return Err(bad_request("no changes to write"));
+                }
+                let update: Document = serde_json::from_value(Value::Object(changes.clone()))
+                    .map_err(|_| bad_request("changes must be a JSON object"))?;
+                let result = handle
+                    .update_one(filter_doc, doc! { "$set": update })
+                    .await
+                    .map_err(|error| internal("MongoDB", error))?;
+                Ok(result.modified_count as i64)
+            }
+            "delete" => {
+                let result = handle
+                    .delete_one(filter_doc)
+                    .await
+                    .map_err(|error| internal("MongoDB", error))?;
+                Ok(result.deleted_count as i64)
+            }
+            other => Err(bad_request(format!("unknown document action '{other}'"))),
+        }
+    }
+
     fn bson_kind(value: &Bson) -> &'static str {
         match value {
             Bson::String(_) => "string",
