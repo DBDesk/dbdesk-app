@@ -1,5 +1,5 @@
 fastapi>=0.165.0
-uvicorn>=0.54.0
+uvicorn>=0.55.0
 cryptography>=50.0.2; platform_machine != "ARM64"
 # cryptography stopped publishing win_arm64 wheels after 46.0.1, and that release is
 # inside several CVE ranges — so Windows on ARM gets pycryptodome instead, which does
