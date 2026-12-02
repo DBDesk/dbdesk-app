@@ -14,6 +14,7 @@ import { isMacOS, sendNativeNotification } from './notify.js'
 import { HOMEPAGE_URL, openExternal } from './open-link.js'
 import { registerServiceWorker } from './pwa.js'
 import UpdatePill from './update-pill.jsx'
+import { preloadUpdateModules } from './updates.js'
 import { rest, onNotify } from './sdk-shim.jsx'
 import { hydrateUiState, uiGet, uiSet } from './ui-state.js'
 
@@ -466,6 +467,10 @@ registerServiceWorker()
 // The sidecar is the only store that survives a new port (every launch is a new origin), so wait for it
 // before painting: a window that paints at 100% and then jumps to 150% is worse than one that pauses.
 await hydrateUiState()
+// The UI is served from inside the app bundle. Installing an update replaces that folder, so a module first
+// requested *after* the install asks for a filename that no longer exists — load the restart path now, while it
+// still does.
+void preloadUpdateModules()
 // plugin.js is copied verbatim into the Hermes plugin, so it cannot import this module; it asks the shell.
 window.__dbdeskUi = { get: uiGet, set: uiSet }
 

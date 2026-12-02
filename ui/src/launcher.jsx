@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge, Button, Codicon, cn, host, rest } from './sdk-shim.jsx'
 import { chord } from './platform.js'
+import { relaunchApp } from './updates.js'
 import { ExportDialog, ImportDialog } from './bundle-dialogs.jsx'
 import SetupDialog from './setup-dialog.jsx'
 
@@ -271,6 +272,7 @@ export default function Launcher({
   const installUpdate = async () => {
     if (!update) return
     setUpdateState('Downloading…')
+    let installed = false
     try {
       let total = 0
       let done = 0
@@ -284,10 +286,18 @@ export default function Launcher({
           setUpdateState('Installing…')
         }
       })
-      const { relaunch } = await import('@tauri-apps/plugin-process')
-      await relaunch()
+      installed = true
+      setUpdateState('Restarting…')
+      // the module was loaded at launch, so this resolves from memory even though the bundle on disk just changed
+      await relaunchApp()
     } catch (error) {
-      setUpdateState(`Update failed: ${error.message || error}`)
+      // once the bundle has been replaced, the update *is* installed — a failed restart is not a failed update,
+      // and saying so sends the person to the one thing that works
+      setUpdateState(
+        installed
+          ? 'Installed — quit and open DB Desk again to finish.'
+          : `Update failed: ${error.message || error}`,
+      )
     }
   }
 

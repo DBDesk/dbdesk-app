@@ -118,6 +118,32 @@ export async function installUpdate(update, onProgress) {
 }
 
 export async function relaunchApp() {
-  const { relaunch } = await import('@tauri-apps/plugin-process')
-  await relaunch()
+  const module = await processModule()
+  await module.relaunch()
+}
+
+/**
+ * The `plugin-process` module, loaded once and remembered.
+ *
+ * This has to be loaded *before* an update is installed. Installing replaces the app bundle on disk, which is
+ * where the UI is served from — so a dynamic `import()` started after the swap asks for a chunk filename that no
+ * longer exists, and WebKit reports "Importing a module script failed." instead of restarting. A module that is
+ * already in the registry resolves from memory, so the relaunch works.
+ */
+let rememberedProcess = null
+
+export async function processModule() {
+  if (rememberedProcess) return rememberedProcess
+  rememberedProcess = await import('@tauri-apps/plugin-process')
+  return rememberedProcess
+}
+
+/** Called once at launch so the relaunch path never depends on a chunk that may be gone. */
+export async function preloadUpdateModules() {
+  if (!isDesktopApp()) return
+  try {
+    await processModule()
+  } catch {
+    // an unsigned dev build has no updater/process plugin; nothing to preload
+  }
 }
