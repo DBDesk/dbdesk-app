@@ -15,7 +15,7 @@ pymssql>=2.4.6
 PyMySQL>=1.2.4
 # DuckDB: embedded analytics, wheels for every platform (including win_arm64). It reads and
 # writes a single file, so read-only is enforced at connect time rather than by a grant.
-duckdb>=1.4
+duckdb>=2.0.1
 # Oracle: the *thin* driver needs no Instant Client and no ORACLE_HOME, so an Oracle connection
 # is a dialog, not an installation. Not on Windows on ARM: oracledb depends on cryptography for
 # thin-mode TLS, cryptography has no win_arm64 wheel, and building it there needs a Rust and
