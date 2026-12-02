@@ -150,6 +150,8 @@ async fn tree(State(app): State<App>, Path(id): Path<String>, Query(query): Quer
 
 #[derive(Deserialize)]
 struct ColumnsQuery {
+    /// Optional: a bare table name is what the UI sends for a SQLite or MySQL table.
+    #[serde(default)]
     schema: String,
     table: String,
     #[serde(default)]
@@ -159,7 +161,9 @@ struct ColumnsQuery {
 async fn columns(State(app): State<App>, Path(id): Path<String>, Query(query): Query<ColumnsQuery>) -> Api<Value> {
     let connection = connectable(&app, &id).await?;
     let database = database_of(&connection, &query.database);
-    let columns = engine::columns(&connection, &database, &query.schema, &query.table).await?;
+    // an empty schema means "the one this engine uses by default", not "a database called empty string"
+    let schema = default_schema(&connection, &query.schema);
+    let columns = engine::columns(&connection, &database, &schema, &query.table).await?;
     Ok(Json(json!({ "columns": columns })))
 }
 
@@ -308,6 +312,189 @@ async fn table_sql(State(app): State<App>, Json(body): Json<Value>) -> Api<Value
     let connection = connectable(&app, connection_id).await?;
     let sql = ddl::query_preview(&connection, &body)?;
     Ok(Json(json!({ "sql": sql })))
+}
+
+// --------------------------------------------------------------------------- autocomplete and table export
+
+/// The context autocomplete is allowed to send: dialect, database, table names, and the columns of the tables the
+/// statement already mentions. Never a row, never a key.
+async fn complete_context(connection: &Connection, database: &str, sql: &str) -> String {
+    let dialect = engine::family(&connection.kind);
+    let db = if database.is_empty() { connection.dbname.clone() } else { database.to_string() };
+    let mut lines = vec![format!("Dialect: {dialect}"), format!("Database: {db}")];
+    let tree = engine::tree(connection, &db).await.unwrap_or_default();
+    let names = tree
+        .iter()
+        .map(|node| format!("{}.{}", node.schema, node.name))
+        .take(80)
+        .collect::<Vec<_>>();
+    if !names.is_empty() {
+        lines.push(format!("Tables: {}", names.join(", ")));
+    }
+    // which tables the person is already writing about, so the columns sent are the relevant ones
+    let lower = sql.to_lowercase();
+    let mut referenced: Vec<String> = Vec::new();
+    for keyword in ["from ", "join ", "update ", "into "] {
+        let mut from = 0;
+        while let Some(index) = lower[from..].find(keyword) {
+            let start = from + index + keyword.len();
+            let token = lower[start..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_matches(|character: char| !(character.is_alphanumeric() || character == '_' || character == '.'))
+                .to_string();
+            if !token.is_empty() && !referenced.contains(&token) {
+                referenced.push(token);
+            }
+            from = start;
+        }
+    }
+    for reference in referenced.iter().take(4) {
+        // a bare name still has a schema: it is the one the tree says the table lives in
+        let mut schema = String::new();
+        let table = match reference.split_once('.') {
+            Some((schema_of, table)) => {
+                schema = schema_of.to_string();
+                table.to_string()
+            }
+            None => reference.clone(),
+        };
+        if schema.is_empty() {
+            if let Some(found) = tree.iter().find(|node| node.name == table) {
+                schema = found.schema.clone();
+            }
+        }
+        if table.is_empty() {
+            continue;
+        }
+        let columns = engine::columns(connection, &db, &schema, &table).await.unwrap_or_default();
+        if columns.is_empty() {
+            continue;
+        }
+        let listed = columns
+            .iter()
+            .map(|column| format!("{} {}", column.name, column.kind).trim().to_string())
+            .take(40)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let label = if schema.is_empty() { table } else { format!("{schema}.{table}") };
+        lines.push(format!("Columns {label}: {listed}"));
+    }
+    lines
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Trim the model's answer to the one line that belongs at the caret.
+pub fn clean_completion(text: &str) -> String {
+    let mut value = text.trim().to_string();
+    if value.is_empty() {
+        return String::new();
+    }
+    if value.starts_with("```") {
+        value = value.trim_start_matches("```").to_string();
+        if let Some(space) = value.find('\n') {
+            value = value[space + 1..].to_string();
+        }
+        value = value.trim_end_matches("```").trim().to_string();
+    }
+    let value = value.trim_matches('`').trim();
+    value
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect()
+}
+
+async fn ai_complete(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let settings = ai::load(&app.store.data_dir());
+    if !settings.ai_complete {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "AI autocomplete is off. Enable it in Settings > AI provider.".to_string(),
+        ));
+    }
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    if connection_id.is_empty() {
+        return Err(bad_request("connection_id is required"));
+    }
+    let sql = body.get("sql").and_then(Value::as_str).unwrap_or("");
+    if sql.trim().is_empty() {
+        return Ok(Json(json!({ "suggestion": "" })));
+    }
+    let connection = connectable(&app, connection_id).await?;
+    let database = database_of(&connection, body.get("database").and_then(Value::as_str).unwrap_or(""));
+    let context = complete_context(&connection, &database, sql).await;
+    let caret = body
+        .get("caret")
+        .and_then(Value::as_u64)
+        .map(|position| position as usize)
+        .unwrap_or(sql.len())
+        .min(sql.len());
+    let before = &sql[..caret];
+    let after = &sql[caret..];
+    let line_start = before.rfind('\n').map(|index| index + 1).unwrap_or(0);
+    let current_line = &before[line_start..];
+    let system = "You complete SQL for a database browser. Output ONLY the text that should be inserted at the \
+caret: one short line, no markdown fences, no quotes around it, no explanation. Use only the tables and columns \
+in the schema context; never invent identifiers. If nothing useful fits, output an empty string.";
+    let user = format!(
+        "{context}\n\nSQL (the marker CARET shows where the cursor is):\n{before}CARET{after}\n\nText on the current line before CARET: {current_line}\nReturn only the continuation."
+    );
+    let token = ai::key(&app.store, &settings)?;
+    let answer = ai::chat(&settings, &token, &[json!({"role": "system", "content": system}), json!({"role": "user", "content": user})], std::time::Duration::from_secs(25)).await?;
+    Ok(Json(json!({ "suggestion": clean_completion(&answer) })))
+}
+
+/// The grid's export: the same rows the window shows, as CSV, JSON or INSERT statements.
+async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    let database = database_of(&connection, body.get("database").and_then(Value::as_str).unwrap_or(""));
+    let schema = default_schema(&connection, body.get("schema").and_then(Value::as_str).unwrap_or(""));
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("").to_string();
+    if table.is_empty() {
+        return Err(bad_request("schema and table are required"));
+    }
+    let format = transfer::Format::parse(body.get("format").and_then(Value::as_str).unwrap_or("csv"))
+        .ok_or_else(|| bad_request("format must be csv, json or sql"))?;
+    let limit = body.get("limit").and_then(Value::as_i64).unwrap_or(50_000).clamp(1, 200_000);
+    let order_by = body.get("order_by").and_then(Value::as_str).unwrap_or("");
+    let order_dir = body.get("order_dir").and_then(Value::as_str).unwrap_or("");
+    let page = engine::rows(
+        &connection,
+        &RowQuery {
+            database: &database,
+            schema: &schema,
+            table: &table,
+            limit: limit + 1,
+            offset: 0,
+            order_by,
+            order_dir,
+        },
+    )
+    .await?;
+    let truncated = page.rows.len() as i64 > limit;
+    let rows: Vec<Vec<Value>> = page.rows.into_iter().take(limit as usize).collect();
+    let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
+    let content = match format {
+        transfer::Format::Csv => transfer::to_csv(&names, &rows),
+        transfer::Format::Json => transfer::to_json(&names, &rows),
+        transfer::Format::Sql => transfer::to_sql(&qualified(&schema, &table), &names, &rows, 250),
+    };
+    Ok(Json(json!({
+        "content": content,
+        "filename": format!("{schema}.{table}.{}", format.extension()),
+        "mime": format.content_type(),
+        "rows": rows.len(),
+        "truncated": truncated,
+    })))
 }
 
 // --------------------------------------------------------------------------- the AI agent
@@ -1246,11 +1433,92 @@ fn reads_only(sql: &str) -> bool {
     starts_read && !forbidden.iter().any(|word| lower.contains(word))
 }
 
+// --------------------------------------------------------------------------- the window itself
+
+/// Where the built UI sits. The bundle puts it beside the binary; development has it in `ui/dist`.
+fn ui_dir() -> std::path::PathBuf {
+    if let Ok(explicit) = std::env::var("DBDESK_UI_DIR") {
+        return std::path::PathBuf::from(explicit);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("ui");
+            if beside.join("index.html").is_file() {
+                return beside;
+            }
+            // the staged layout: sidecar/dbdesk-server/dbdesk-server next to sidecar/ui
+            let staged = dir.parent().map(|parent| parent.join("ui")).unwrap_or_default();
+            if staged.join("index.html").is_file() {
+                return staged;
+            }
+        }
+    }
+    std::path::PathBuf::from("ui/dist")
+}
+
+fn content_type(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|value| value.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "txt" | "map" => "text/plain; charset=utf-8",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The UI, and only the UI. A path that escapes the folder is refused rather than followed.
+async fn static_file(uri: axum::http::Uri) -> Response {
+    let root = ui_dir();
+    let requested = uri.path().trim_start_matches('/');
+    let requested = if requested.is_empty() { "index.html" } else { requested };
+    if requested.split('/').any(|part| part == "..") {
+        return (StatusCode::FORBIDDEN, "not here").into_response();
+    }
+    let mut path = root.join(requested);
+    if path.is_dir() {
+        path = path.join("index.html");
+    }
+    if !path.is_file() {
+        // a single-page app: an unknown route is the app, not a 404
+        let index = root.join("index.html");
+        if !index.is_file() {
+            return (
+                StatusCode::NOT_FOUND,
+                "the window assets are not installed next to the engine",
+            )
+                .into_response();
+        }
+        return match tokio::fs::read(&index).await {
+            Ok(bytes) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], bytes).into_response(),
+            Err(_) => (StatusCode::NOT_FOUND, "index.html could not be read").into_response(),
+        };
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, content_type(&path))], bytes).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
 // --------------------------------------------------------------------------- main
 
 #[tokio::main]
 async fn main() {
-    let port: u16 = std::env::var("DBDESK_PORT").ok().and_then(|value| value.parse().ok()).unwrap_or(8946);
+    // the Tauri shell passes PORT; DBDESK_PORT is for running the engine on its own
+    let port: u16 = std::env::var("DBDESK_PORT")
+        .or_else(|_| std::env::var("PORT"))
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(8946);
+    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
     let store = match Store::open() {
         Ok(store) => store,
         Err(error) => {
@@ -1295,7 +1563,9 @@ async fn main() {
         .route("/api/connections/{id}/db-hints", get(connection_db_hints))
         .route("/api/connections/{id}/wp-info", get(connection_wp_info))
         .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/ai/complete", post(ai_complete))
         .route("/api/ai/agent", post(ai_agent))
+        .route("/api/table/export", post(table_export))
         .route("/api/ai/catalog", get(ai_catalog))
         .route("/api/mcp/inspect", post(mcp_inspect))
         .route("/api/mcp/authorize", post(mcp_authorize))
@@ -1317,9 +1587,11 @@ async fn main() {
         .route("/api/cancel/{token}", post(cancel_query))
 
         .route("/api/write", post(run_write))
+        .fallback(static_file)
         .route("/api/tunnel", post(open_tunnel))
         .with_state(app);
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
+    let address = std::net::SocketAddr::from((ip, port));
     let listener = match tokio::net::TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -1382,5 +1654,20 @@ mod tests {
         };
         assert_eq!(database_of(&connection, ""), "app");
         assert_eq!(database_of(&connection, "other"), "other");
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::clean_completion;
+
+    #[test]
+    fn a_completion_is_one_clean_line() {
+        assert_eq!(clean_completion("  where id = 1\n"), "where id = 1");
+        assert_eq!(clean_completion("```sql\norder by name\n```"), "order by name");
+        assert_eq!(clean_completion("`group by country`"), "group by country");
+        assert_eq!(clean_completion(""), "");
+        let long = "x".repeat(400);
+        assert_eq!(clean_completion(&long).len(), 200, "a runaway answer is cut, not pasted");
     }
 }

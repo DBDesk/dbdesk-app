@@ -1314,6 +1314,8 @@ pub mod mysql {
         schema: &str,
         table: &str,
     ) -> Result<Vec<ColumnOut>, crate::ApiError> {
+        // in MySQL the schema *is* the database, so an unnamed schema means the one we are connected to
+        let schema = if schema.is_empty() { database } else { schema };
         let sql = "SELECT column_name, column_type FROM information_schema.columns \
              WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position";
         let params = mysql_async::Params::Positional(vec![schema.into(), table.into()]);
@@ -1326,7 +1328,9 @@ pub mod mysql {
     }
 
     pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
-        let mut sql = format!("SELECT * FROM {}.{}", quote_backtick(query.schema), quote_backtick(query.table));
+        // an unnamed schema is the database we are connected to, not a database called ""
+        let schema = if query.schema.is_empty() { query.database } else { query.schema };
+        let mut sql = format!("SELECT * FROM {}.{}", quote_backtick(schema), quote_backtick(query.table));
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_backtick(query.order_by), direction(query.order_dir)));
         }
