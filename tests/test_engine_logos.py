@@ -34,14 +34,9 @@ ENGINE_KINDS = [
     "greenplum",
     "cockroachdb",
     "singlestore",
-    "snowflake",
-    "bigquery",
-    "athena",
-    "dynamodb",
     "elasticsearch",
     "influxdb3",
     "libsql",
-    "d1",
     "mongodb",
     "redis",
     "mcp",
@@ -88,7 +83,7 @@ class EngineLogoCoverage(unittest.TestCase):
 
     def test_vendors_that_license_no_mark_get_initials_rather_than_a_lookalike(self) -> None:
         # these have no redistributable mark in simple-icons; drawing one by hand would be a wrong logo
-        for kind in ("oracle", "vertica", "redshift", "athena", "dynamodb", "greenplum"):
+        for kind in ("oracle", "vertica", "redshift", "greenplum"):
             with self.subTest(kind=kind):
                 self.assertNotIn(self.key_for(kind), self.logos)
                 self.assertIn(self.key_for(kind), self.monograms)
@@ -99,7 +94,7 @@ class EngineLogoCoverage(unittest.TestCase):
             self.skipTest("plugin bundle not built in this checkout")
         text = BUNDLE.read_text(encoding="utf-8", errors="replace")
         self.assertIn("DB_MONOGRAM", text, "the built bundle predates the logo work: run scripts/build-plugin.py")
-        for kind in ("duckdb", "snowflake", "cassandra", "bigquery", "libsql", "d1", "cockroachdb"):
+        for kind in ("duckdb", "cassandra", "libsql", "cockroachdb", "elasticsearch"):
             with self.subTest(kind=kind):
                 self.assertIn(f'"{kind}"', text)
 

@@ -28,7 +28,6 @@ COLUMN_MODULES = [
     BACKEND / "vertica_kind.py",
     BACKEND / "cassandra_kind.py",
     BACKEND / "rest_kinds.py",
-    BACKEND / "cloud_kinds.py",
     BACKEND / "mcp_gateway.py",
 ]
 

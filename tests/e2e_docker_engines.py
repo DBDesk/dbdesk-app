@@ -13,7 +13,7 @@ columns, rows, DDL, indexes, query, and the read-only refusal.
 **Vertica is not here on purpose.** `vertica/vertica-ce` no longer resolves on Docker Hub (and
 `opentext/vertica-ce` does not exist either): a pull returns "pull access denied", so the image
 needs a login this machine does not have. The Vertica code path is therefore implemented and
-unproven, the same status as the four cloud warehouses in cloud_kinds.py.
+unproven. The cloud warehouses that needed an account were removed rather than shipped unproven.
 """
 
 import sys

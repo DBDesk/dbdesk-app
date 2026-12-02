@@ -107,20 +107,6 @@ that differ are the parts people notice:
   are **not yet proven against a live account** — treat them as available to try, not
   as tested. They take one extra field, **Options (JSON)**:
 
-  - **Amazon Athena** — user is the access key id, password the secret key,
-    `{"region": "ap-southeast-1", "output": "s3://bucket/prefix"}`. Athena is
-    asynchronous: the query is started, polled and read back, and its result set is
-    written to that S3 prefix, which is why the prefix is required.
-  - **DynamoDB** — `{"region": "ap-southeast-1"}` (plus `endpoint` for DynamoDB
-    Local). A table has no fixed columns, so the attribute list shows the keys and
-    the rows are a `Scan`; the Query tab accepts PartiQL.
-  - **BigQuery** — user is the service-account e-mail and password its private key
-    (PEM), `{"project": "my-project", "dataset": "demo"}`. The JWT is signed locally
-    with `cryptography` and exchanged for a token, so no Google SDK is bundled.
-  - **Snowflake** — host is `account.snowflakecomputing.com`,
-    `{"warehouse": "…", "role": "…", "schema": "…"}`. This one uses Snowflake's own
-    connector, imported only when a Snowflake connection is opened.
-
   None of the four is signed in with a saved browser session or an OAuth popup: the
   credential is a key you paste, encrypted with the rest of the vault.
 
@@ -134,9 +120,6 @@ that differ are the parts people notice:
     default sort column.
   - **libSQL / Turso** — `libsql://` (or the https URL) plus a token; a SQLite-shaped
     database, so tables, `pragma table_info`, DDL and SQL all work as expected.
-  - **Cloudflare D1** — account id in **User**, database id in **Database**, API token
-    in **Password**.
-
   Read-only applies to all of them: a write statement is refused before it leaves
   the process, because a token that can write has no server-side grant to fall back on.
 - **MongoDB document browser** — collections appear in the tree; the data grid
@@ -222,8 +205,7 @@ that differ are the parts people notice:
 
 - connections (PostgreSQL, Redshift, CockroachDB, Greenplum, MySQL/MariaDB,
   SingleStore, SQL Server, ClickHouse, SQLite, DuckDB, Elasticsearch, InfluxDB 3,
-  libSQL, Cloudflare D1, Oracle, Vertica, Cassandra, Amazon Athena, DynamoDB,
-  BigQuery, Snowflake, MongoDB, Redis/Valkey) with SSH tunnels, custom tunnel
+  libSQL, Oracle, Vertica, Cassandra, MongoDB, Redis/Valkey) with SSH tunnels, custom tunnel
   commands, MCP query tools and HTTP gateways
 - schema tree, typed data grid, inline editing, filters, tabs, saved views
 - SQL runner, autocomplete, formatter, history, saved queries, charts

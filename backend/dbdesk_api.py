@@ -44,7 +44,6 @@ import rest_kinds
 import oracle_kind
 import vertica_kind
 import cassandra_kind
-import cloud_kinds
 import ssl
 import subprocess
 import threading
@@ -164,11 +163,9 @@ MY_KINDS = {"mysql", "singlestore"}
 KINDS = PG_KINDS | MY_KINDS | {
     "sqlserver", "clickhouse", "mongodb", "redis", "mcp", "http", "sqlite", "duckdb",
     # REST engines: no driver, no wire protocol — see backend/rest_kinds.py
-    "elasticsearch", "influxdb3", "d1", "libsql",
+    "elasticsearch", "influxdb3", "libsql",
     # Own protocols, own modules: Oracle thin, Vertica, Cassandra (CQL)
     "oracle", "vertica", "cassandra",
-    # Cloud warehouses — implemented against their APIs, not yet proven against an account
-    "athena", "dynamodb", "bigquery", "snowflake",
 }
 
 # Kinds that are a local file rather than a server: no host, no port, no tunnel.
@@ -179,9 +176,8 @@ DEFAULT_PORTS = {
     "postgres": 5432, "redshift": 5439, "cockroachdb": 26257, "greenplum": 5432,
     "mysql": 3306, "singlestore": 3306, "sqlserver": 1433, "clickhouse": 8123,
     "mongodb": 27017, "redis": 6379,
-    "elasticsearch": 9200, "influxdb3": 8181, "d1": 443, "libsql": 443,
+    "elasticsearch": 9200, "influxdb3": 8181, "libsql": 443,
     "oracle": 1521, "vertica": 5433, "cassandra": 9042,
-    "athena": 443, "dynamodb": 443, "bigquery": 443, "snowflake": 443,
 }
 
 
@@ -1948,8 +1944,6 @@ def _ddl(conn: dict[str, Any], schema: str, table: str) -> str:
         return vertica_kind.ddl(conn, schema, table)
     if kind == "cassandra":
         return cassandra_kind.ddl(conn, schema, table)
-    if cloud_kinds.handles(kind):
-        return cloud_kinds.ENGINES[kind]["ddl"](conn, schema, table)
     if rest_kinds.handles(kind):
         return rest_kinds.ENGINES[kind]["ddl"](conn, schema, table)
     if kind in MY_KINDS:
@@ -3358,8 +3352,6 @@ def _indexes(conn: dict[str, Any], schema: str, table: str) -> list[dict[str, An
         return vertica_kind.indexes(conn, schema, table)
     if kind == "cassandra":
         return cassandra_kind.indexes(conn, schema, table)
-    if cloud_kinds.handles(kind):
-        return cloud_kinds.ENGINES[kind]["indexes"](conn, schema, table)
     if kind == "mongodb":
         return _mongo_indexes(conn, schema, table)
     if kind == "sqlserver":
@@ -5663,7 +5655,7 @@ def _where_clause_rest(kind: str, filters: Any, columns: Any, conn: dict[str, An
     both accept the raw fragment and leave the operator syntax to the user rather than
     pretending to translate it.
     """
-    if kind in ("d1", "libsql"):
+    if kind == "libsql":
         return _where_clause("sqlite", filters, columns, conn)
     if not isinstance(filters, list):
         return ""
@@ -5723,8 +5715,6 @@ def _test(conn: dict[str, Any]) -> dict[str, Any]:
         return vertica_kind.test(conn)
     if kind == "cassandra":
         return cassandra_kind.test(conn)
-    if cloud_kinds.handles(kind):
-        return cloud_kinds.ENGINES[kind]["test"](conn)
     if rest_kinds.handles(kind):
         return rest_kinds.ENGINES[kind]["test"](conn)
     if kind == "mongodb":
@@ -5756,8 +5746,6 @@ def _tree(conn: dict[str, Any]) -> list[dict[str, Any]]:
         return vertica_kind.tree(conn)
     if kind == "cassandra":
         return cassandra_kind.tree(conn)
-    if cloud_kinds.handles(kind):
-        return cloud_kinds.ENGINES[kind]["tree"](conn)
     if rest_kinds.handles(kind):
         return rest_kinds.ENGINES[kind]["tree"](conn)
     if kind == "mongodb":
@@ -5789,8 +5777,6 @@ def _columns_live(conn: dict[str, Any], schema: str, table: str) -> list[dict[st
         return vertica_kind.columns(conn, schema, table)
     if kind == "cassandra":
         return cassandra_kind.columns(conn, schema, table)
-    if cloud_kinds.handles(kind):
-        return cloud_kinds.ENGINES[kind]["columns"](conn, schema, table)
     if rest_kinds.handles(kind):
         return rest_kinds.ENGINES[kind]["columns"](conn, schema, table)
     if kind == "mongodb":
@@ -5873,14 +5859,6 @@ def _rows(
             where=_where_clause_rest(kind, filters, columns_meta, conn),
             columns_meta=columns_meta,
         )
-    elif cloud_kinds.handles(kind):
-        columns_meta = _columns(conn, schema, table)
-        dialect = "sqlite" if kind == "dynamodb" else "postgres"
-        result = cloud_kinds.ENGINES[kind]["rows"](
-            conn, schema, table, limit, offset, order_by, direction, filters,
-            where=_where_clause(dialect, filters, columns_meta, conn),
-            columns_meta=columns_meta,
-        )
     elif kind in ("oracle", "vertica", "cassandra"):
         columns_meta = _columns(conn, schema, table)
         module = {"oracle": oracle_kind, "vertica": vertica_kind, "cassandra": cassandra_kind}[kind]
@@ -5930,9 +5908,6 @@ def _query(conn, sql, limit, readonly, token: str = "") -> dict[str, Any]:
         return _redis_query(conn, sql, limit, readonly)
     if kind == "sqlite":
         result = _sqlite_query(conn, sql, limit, readonly, token)
-    elif cloud_kinds.handles(kind):
-        _guard_readonly(conn, sql)
-        result = cloud_kinds.ENGINES[kind]["query"](conn, sql, limit, readonly)
     elif kind in ("oracle", "vertica", "cassandra"):
         _guard_readonly(conn, sql)
         module = {"oracle": oracle_kind, "vertica": vertica_kind, "cassandra": cassandra_kind}[kind]
@@ -6759,8 +6734,6 @@ def _bundle_item(conn: dict[str, Any]) -> dict[str, Any]:
             "http_url", "http_method", "http_sql_field", "http_headers",
             "http_body_mode", "http_dialect", "http_timeout",
         ]
-    if kind in ("athena", "dynamodb", "bigquery", "snowflake"):
-        fields += ["options"]
     fields += ["display_tz", "storage_tz"]
     defaults = {
         "readonly": True,
@@ -7018,9 +6991,8 @@ async def save_connection(body: dict[str, Any]) -> dict[str, Any]:
             "greenplum": "gpadmin", "mysql": "root", "singlestore": "root",
             "clickhouse": "default", "mongodb": "", "redis": "",
             "mcp": "mcp", "http": "http", "sqlite": "sqlite", "duckdb": "duckdb",
-            "elasticsearch": "elastic", "influxdb3": "token", "d1": "", "libsql": "token",
+            "elasticsearch": "elastic", "influxdb3": "token", "libsql": "token",
             "oracle": "system", "vertica": "dbadmin", "cassandra": "cassandra",
-            "athena": "", "dynamodb": "", "bigquery": "", "snowflake": "",
         }.get(kind, "postgres")
     mcp_url = str(pick("mcp_url", "")).strip()
     mcp_server = str(pick("mcp_server", "")).strip()
@@ -7635,9 +7607,8 @@ async def test_connection(body: dict[str, Any]) -> dict[str, Any]:
             "mcp": "mcp", "http": "http", "sqlite": "sqlite", "duckdb": "duckdb",
             "redshift": "awsuser", "cockroachdb": "root", "greenplum": "gpadmin",
             "singlestore": "root", "elasticsearch": "elastic", "influxdb3": "token",
-            "d1": "", "libsql": "token", "oracle": "system", "vertica": "dbadmin",
-            "cassandra": "cassandra", "athena": "", "dynamodb": "", "bigquery": "",
-            "snowflake": "",
+            "libsql": "token", "oracle": "system", "vertica": "dbadmin",
+            "cassandra": "cassandra",
         }.get(_kind(conn), "postgres")
     if _kind(conn) in FILE_KINDS:
         conn["dbname"] = os.path.expanduser(str(conn.get("dbname") or ""))
@@ -8614,10 +8585,6 @@ def _run_mutation(conn, sql: str) -> None:
         vertica_kind.run(conn, [sql])
     elif kind == "cassandra":
         cassandra_kind.run(conn, [sql])
-    elif cloud_kinds.handles(kind):
-        cloud_kinds.run(conn, [sql])
-    elif kind == "d1":
-        rest_kinds.d1_query(conn, sql, 1, False)
     elif kind == "libsql":
         rest_kinds.libsql_query(conn, sql, 1, False)
     elif kind in MY_KINDS:

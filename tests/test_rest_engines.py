@@ -195,53 +195,6 @@ class RestEngineTest(unittest.TestCase):
 
     # ----------------------------------------------------------------- Cloudflare D1
 
-    def d1(self):
-        account, database = "acct-uuid", "db-uuid"
-        base = f"/client/v4/accounts/{account}/d1/database/{database}/query"
-
-        def respond(method, path, body):
-            if path != base:
-                return 404, {"error": f"no route {path}"}
-            sql = (body or {}).get("sql", "")
-            if "sqlite_master where type in" in sql:
-                rows = [{"name": "orders", "type": "table"}, {"name": "v_paid", "type": "view"}]
-            elif "pragma table_info" in sql:
-                rows = [{"cid": 0, "name": "id", "type": "INTEGER", "notnull": 1,
-                         "dflt_value": None, "pk": 1}]
-            elif "sqlite_version" in sql:
-                rows = [{"version": "3.48.0"}]
-            elif "count(*) as n from sqlite_master" in sql:
-                rows = [{"n": 2}]
-            elif "sqlite_master where name" in sql:
-                rows = [{"sql": "CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)"}]
-            else:
-                rows = [{"id": 1, "total": 120.5}, {"id": 2, "total": 40.0}]
-            return 200, {"success": True, "result": [{"results": rows}], "errors": []}
-
-        _Handler.responder = respond
-        return account, database
-
-    def test_d1_url_shapes_and_rows(self):
-        account, database = self.d1()
-        conn = self.conn("d1", user=account, dbname=database, password="cf-token")
-        info = rest_kinds.d1_test(conn)
-        self.assertIn("SQLite 3.48.0", info["version"])
-        nodes = rest_kinds.d1_tree(conn)
-        self.assertEqual([node["name"] for node in nodes], ["orders", "v_paid"])
-        self.assertEqual(nodes[1]["kind"], "view")
-        columns = rest_kinds.d1_columns(conn, "main", "orders")
-        self.assertTrue(columns[0]["primary"])
-        self.assertIn("CREATE TABLE orders", rest_kinds.d1_ddl(conn, "main", "orders"))
-        page = rest_kinds.d1_rows(conn, "main", "orders", 10, 0, "id", "ASC")
-        self.assertEqual(page["rows"][0][0], 1)
-        self.assertEqual(page["columns"][0]["name"], "id")
-        self.assertTrue(any(entry["auth"] == "Bearer cf-token" for entry in _Handler.seen))
-
-    def test_d1_needs_account_and_database(self):
-        with self.assertRaises(HTTPException) as ctx:
-            rest_kinds.d1_tree(self.conn("d1", user="", dbname=""))
-        self.assertEqual(ctx.exception.status_code, 400)
-
     # ----------------------------------------------------------------- libSQL
 
     def test_libsql_pipeline_cells_become_values(self):
@@ -293,7 +246,7 @@ class RestEngineTest(unittest.TestCase):
     # ----------------------------------------------------------------- shared behaviour
 
     def test_every_rest_engine_refuses_writes_read_only(self):
-        for kind in ("d1", "libsql", "influxdb3", "elasticsearch"):
+        for kind in ("libsql", "influxdb3", "elasticsearch"):
             with self.subTest(kind=kind):
                 with self.assertRaises(HTTPException) as ctx:
                     rest_kinds._guard(self.conn(kind), "update t set x = 1")

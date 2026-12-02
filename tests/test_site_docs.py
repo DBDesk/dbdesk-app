@@ -88,9 +88,8 @@ class DocsSiteTest(unittest.TestCase):
             "greenplum": "Greenplum", "mysql": "MySQL", "singlestore": "SingleStore",
             "sqlserver": "SQL Server", "clickhouse": "ClickHouse", "sqlite": "SQLite",
             "duckdb": "DuckDB", "elasticsearch": "Elasticsearch", "influxdb3": "InfluxDB 3",
-            "libsql": "libSQL", "d1": "Cloudflare D1", "oracle": "Oracle", "vertica": "Vertica",
-            "cassandra": "Cassandra", "athena": "Athena", "dynamodb": "DynamoDB",
-            "bigquery": "BigQuery", "snowflake": "Snowflake", "mongodb": "MongoDB",
+            "libsql": "libSQL", "oracle": "Oracle", "vertica": "Vertica",
+            "cassandra": "Cassandra", "mongodb": "MongoDB",
             "redis": "Redis",
         }
         index = (SITE / "llms.txt").read_text()

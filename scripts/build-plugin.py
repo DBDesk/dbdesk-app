@@ -63,7 +63,6 @@ COPIES: list[tuple[str, str]] = [
     ("backend/oracle_kind.py", "plugin/dashboard/oracle_kind.py"),
     ("backend/vertica_kind.py", "plugin/dashboard/vertica_kind.py"),
     ("backend/cassandra_kind.py", "plugin/dashboard/cassandra_kind.py"),
-    ("backend/cloud_kinds.py", "plugin/dashboard/cloud_kinds.py"),
     # dbdesk_api imports this one too — the Stop button's registry lives there.
     ("backend/cancellation.py", "plugin/dashboard/cancellation.py"),
 ]

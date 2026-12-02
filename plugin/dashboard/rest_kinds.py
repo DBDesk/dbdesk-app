@@ -31,7 +31,7 @@ from fastapi import HTTPException
 TIMEOUT = 30
 
 # Kinds handled by this module. Kept as a set so the API can ask "is this one of ours?".
-REST_KINDS = {"elasticsearch", "influxdb3", "d1", "libsql"}
+REST_KINDS = {"elasticsearch", "influxdb3", "libsql"}
 
 
 # --------------------------------------------------------------------------- #
@@ -217,7 +217,6 @@ def engine_name(kind: str) -> str:
     return {
         "elasticsearch": "Elasticsearch",
         "influxdb3": "InfluxDB 3",
-        "d1": "Cloudflare D1",
         "libsql": "libSQL",
     }.get(kind, kind)
 
@@ -233,10 +232,6 @@ def _es_request(method: str, url: str, *, headers=None, body=None):
 
 def _influx_request(method: str, url: str, *, headers=None, body=None):
     return _request(method, url, headers=headers, body=body, engine="InfluxDB 3")
-
-
-def _d1_request(method: str, url: str, *, headers=None, body=None):
-    return _request(method, url, headers=headers, body=body, engine="Cloudflare D1")
 
 
 def _libsql_request(method: str, url: str, *, headers=None, body=None):
@@ -495,125 +490,6 @@ def influx_ddl(conn: dict[str, Any], schema: str, table: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _d1_url(conn: dict[str, Any]) -> str:
-    account = str(conn.get("user") or "").strip()
-    database = str(conn.get("dbname") or "").strip()
-    if not account or not database:
-        raise HTTPException(400, "D1 needs the account id (user) and the database id (database)")
-    host = str(conn.get("host") or "").strip().rstrip("/")
-    base = _base(conn, 443) if host else "https://api.cloudflare.com"
-    if "/client/v4" not in base:
-        base += "/client/v4"
-    return f"{base}/accounts/{account}/d1/database/{database}/query"
-
-
-def _d1_run(conn: dict[str, Any], sql: str, params: list[Any] | None = None) -> list[dict[str, Any]]:
-    _, payload = _d1_request(
-        "POST", _d1_url(conn),
-        headers={"Authorization": _bearer(conn)},
-        body={"sql": sql, "params": params or []},
-    )
-    result = payload.get("result") or []
-    if isinstance(result, list) and result:
-        first = result[0]
-        if isinstance(first, dict):
-            return first.get("results") or []
-    return []
-
-
-def d1_test(conn: dict[str, Any]) -> dict[str, Any]:
-    rows = _d1_run(conn, "select sqlite_version() as version")
-    tables = _d1_run(conn, "select count(*) as n from sqlite_master where type = 'table'")
-    version = (rows[0].get("version") if rows else "?") or "?"
-    count = (tables[0].get("n") if tables else 0) or 0
-    return {
-        "version": f"D1 · SQLite {version} · {int(count)} table(s)",
-        "database": str(conn.get("dbname") or ""),
-        "user": str(conn.get("user") or ""),
-    }
-
-
-def d1_tree(conn: dict[str, Any]) -> list[dict[str, Any]]:
-    rows = _d1_run(
-        conn,
-        "select name, type from sqlite_master "
-        "where type in ('table','view') and name not like 'sqlite_%' order by name",
-    )
-    return [
-        {"schema": "main", "name": str(row.get("name")), "kind": str(row.get("type")) == "view" and "view" or "table",
-         "est_rows": 0}
-        for row in rows
-    ]
-
-
-def d1_columns(conn: dict[str, Any], schema: str, table: str) -> list[dict[str, Any]]:
-    rows = _d1_run(conn, f'pragma table_info("{table}")')
-    return [
-        {
-            "name": str(row.get("name")),
-            "type": str(row.get("type") or "").upper(),
-            "nullable": not bool(row.get("notnull")),
-            "default": "" if row.get("dflt_value") is None else str(row.get("dflt_value")),
-            "primary": bool(row.get("pk")),
-        }
-        for row in rows
-    ]
-
-
-def d1_rows(conn, schema, table, limit, offset, order_by, direction, filters=None,
-            where: str = "", columns_meta=None) -> dict[str, Any]:
-    started = time.monotonic()
-    sql = f'select * from "{table}"'
-    if where:
-        sql += f" where {where}"
-    if order_by:
-        sql += f' order by "{order_by}" {"desc" if str(direction).upper() == "DESC" else "asc"}'
-    sql += f" limit {int(limit) + 1} offset {int(offset)}"
-    documents = _d1_run(conn, sql)
-    columns = columns_meta or _columns_from_rows(documents)
-    names = [column["name"] for column in columns] or list(documents[0].keys() if documents else [])
-    meta = {column["name"]: column.get("type", "") for column in columns}
-    return {
-        "columns": [{"name": name, "type": meta.get(name, "")} for name in names],
-        "rows": [[document.get(name) for name in names] for document in documents[: int(limit)]],
-        "truncated": len(documents) > int(limit),
-        "offset": int(offset),
-        "limit": int(limit),
-        "duration_ms": _ms(started),
-    }
-
-
-def d1_query(conn, sql: str, limit: int, readonly: bool) -> dict[str, Any]:
-    _guard(conn, sql)
-    started = time.monotonic()
-    documents = _d1_run(conn, sql)
-    # A write statement comes back with no rows; report it as such rather than inventing one.
-    columns = _columns_from_rows(documents) if documents else []
-    is_read = sql.lstrip().split(None, 1)[0].upper() in ("SELECT", "WITH", "PRAGMA", "EXPLAIN")
-    return {
-        "columns": columns,
-        "rows": [[document.get(column["name"]) for column in columns] for document in documents[: int(limit)]],
-        "truncated": len(documents) > int(limit),
-        "command": "SELECT" if is_read else sql.split(None, 1)[0].upper(),
-        "readonly": readonly,
-        "duration_ms": _ms(started),
-    }
-
-
-def d1_ddl(conn: dict[str, Any], schema: str, table: str) -> str:
-    rows = _d1_run(conn, "select sql from sqlite_master where name = ?", [table])
-    if rows and rows[0].get("sql"):
-        return str(rows[0]["sql"]).rstrip(";") + ";"
-    columns = d1_columns(conn, schema, table)
-    body = ",\n".join(f'  "{c["name"]}" {c["type"] or "TEXT"}' for c in columns)
-    return f'CREATE TABLE "{table}" (\n{body}\n);'
-
-
-# --------------------------------------------------------------------------- #
-# libSQL / Turso
-# --------------------------------------------------------------------------- #
-
-
 def _libsql_url(conn: dict[str, Any]) -> str:
     host = str(conn.get("host") or "").strip().rstrip("/")
     if not host:
@@ -789,11 +665,6 @@ ENGINES = {
         "name": engine_name("influxdb3"),
         "test": influx_test, "tree": influx_tree, "columns": influx_columns,
         "rows": influx_rows, "query": influx_query, "ddl": influx_ddl,
-    },
-    "d1": {
-        "name": engine_name("d1"),
-        "test": d1_test, "tree": d1_tree, "columns": d1_columns, "rows": d1_rows,
-        "query": d1_query, "ddl": d1_ddl,
     },
     "libsql": {
         "name": engine_name("libsql"),
