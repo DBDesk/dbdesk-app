@@ -337,14 +337,17 @@ function Shell() {
 
   useEffect(() => {
     if (view !== 'app') return
+    if (editId || startNew) {
+      // the workspace was entered to change a connection, not to use one: nothing is connected
+      setActive(null)
+      return
+    }
     let cancelled = false
-    let id = editId
-    if (!id) {
-      try {
-        id = localStorage.getItem(ACTIVE_KEY) || ''
-      } catch {
-        /* private mode */
-      }
+    let id = ''
+    try {
+      id = localStorage.getItem(ACTIVE_KEY) || ''
+    } catch {
+      /* private mode */
     }
     rest('/connections')
       .then((result) => {
@@ -355,7 +358,7 @@ function Shell() {
     return () => {
       cancelled = true
     }
-  }, [view, generation, editId])
+  }, [view, generation, editId, startNew])
 
   const open = (id) => {
     try {

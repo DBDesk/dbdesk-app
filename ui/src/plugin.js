@@ -4756,71 +4756,112 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                       'text-[11px] font-medium text-(--ui-text-secondary)',
                     children: 'Type'
                   }),
-                  jsx('div', {
-                    className: 'grid grid-cols-3 gap-1.5',
-                    children: DB_KIND_CARDS.filter(
-                      (card) => card.kind !== 'mcp' || !globalThis.__DBDESK_NO_MCP__
-                    ).map((card) => {
-                      const activeFlavor =
-                        (draft.kind || 'postgres') === 'mysql'
-                          ? draft.flavor || 'mysql'
-                          : ''
-                      const selected =
-                        (draft.kind || 'postgres') === card.kind &&
-                        (card.kind !== 'mysql' || activeFlavor === card.flavor)
-                      return jsxs(
-                        'button',
-                        {
-                          type: 'button',
-                          onClick: () => {
-                            const defaults = {
-                              postgres: 5432,
-                              mysql: 3306,
-                              clickhouse: 8123,
-                              mongodb: 27017,
-                              redis: 6379,
-                              mcp: 0,
-                              http: 0,
-                              sqlite: 0
-                            }
-                            const oldDefault = defaults[draft.kind || 'postgres']
-                            const current = Number(draft.port)
-                            const nextPort =
-                              !draft.port ||
-                              current === oldDefault ||
-                              [5432, 3306, 8123, 27017, 6379].includes(current)
-                                ? card.port
-                                : draft.port
-                            onDraft({
-                              ...draft,
-                              kind: card.kind,
-                              flavor: card.flavor || '',
-                              port: nextPort
-                            })
-                          },
-                          className: cn(
-                            'flex flex-col items-center gap-1 rounded-[5px] border px-1 py-2 text-[10px]',
-                            selected
-                              ? 'border-primary bg-primary/5 text-(--ui-text-primary)'
-                              : 'border-(--ui-stroke-secondary) text-(--ui-text-secondary) hover:bg-(--ui-bg-secondary)'
-                          ),
-                          children: [
-                            jsx(DatabaseLogo, {
-                              kind: card.kind,
-                              flavor: card.flavor,
-                              size: 24
-                            }),
-                            jsx('span', {
-                              className: 'truncate',
-                              children: card.label
-                            })
-                          ]
-                        },
-                        `${card.kind}:${card.flavor || ''}`
-                      )
-                    })
-                  }),
-                  !['mcp', 'http', 'sqlite'].includes(draft.kind || 'postgres')
+                  editing
+                    ? jsxs('div', {
+                        className:
+                          'flex h-8 items-center gap-2 rounded-[3px] border border-(--ui-stroke-secondary) bg-background pl-2 focus-within:border-primary',
+                        children: [
+                          jsx(DatabaseLogo, {
+                            kind: draft.kind || 'postgres',
+                            flavor: draft.flavor,
+                            size: 16
+                          }),
+                          jsx('select', {
+                            'aria-label': 'Type',
+                            className:
+                              'h-full w-full border-0 bg-transparent pr-2 text-xs outline-none focus:outline-none',
+                            value: `${draft.kind || 'postgres'}:${draft.flavor || ''}`,
+                            onChange: (event) => {
+                              const [kind, flavor] = event.target.value.split(':')
+                              const card =
+                                DB_KIND_CARDS.find(
+                                  (entry) => entry.kind === kind && (entry.flavor || '') === flavor
+                                ) || {}
+                              const defaults = [5432, 3306, 8123, 27017, 6379, 1433, 9200, 8181, 1521, 5433, 9042]
+                              const current = Number(draft.port)
+                              onDraft({
+                                ...draft,
+                                kind,
+                                flavor: flavor || '',
+                                port:
+                                  !draft.port || defaults.includes(current) ? card.port || draft.port : draft.port
+                              })
+                            },
+                            children: DB_KIND_CARDS.filter(
+                              (card) => card.kind !== 'mcp' || !globalThis.__DBDESK_NO_MCP__
+                            ).map((card) =>
+                              jsx(
+                                'option',
+                                {
+                                  value: `${card.kind}:${card.flavor || ''}`,
+                                  children: card.label
+                                },
+                                `${card.kind}:${card.flavor || ''}`
+                              )
+                            )
+                          })
+                        ]
+                      })
+                    : jsx('div', {
+                        className: 'grid grid-cols-3 gap-1.5',
+                        children: DB_KIND_CARDS.filter(
+                          (card) => card.kind !== 'mcp' || !globalThis.__DBDESK_NO_MCP__
+                        ).map((card) => {
+                          const activeFlavor =
+                            (draft.kind || 'postgres') === 'mysql' ? draft.flavor || 'mysql' : ''
+                          const selected =
+                            (draft.kind || 'postgres') === card.kind &&
+                            (card.kind !== 'mysql' || activeFlavor === card.flavor)
+                          return jsxs(
+                            'button',
+                            {
+                              type: 'button',
+                              onClick: () => {
+                                const defaults = {
+                                  postgres: 5432,
+                                  mysql: 3306,
+                                  clickhouse: 8123,
+                                  mongodb: 27017,
+                                  redis: 6379,
+                                  mcp: 0,
+                                  http: 0,
+                                  sqlite: 0
+                                }
+                                const oldDefault = defaults[draft.kind || 'postgres']
+                                const current = Number(draft.port)
+                                const nextPort =
+                                  !draft.port ||
+                                  current === oldDefault ||
+                                  [5432, 3306, 8123, 27017, 6379].includes(current)
+                                    ? card.port
+                                    : draft.port
+                                onDraft({
+                                  ...draft,
+                                  kind: card.kind,
+                                  flavor: card.flavor || '',
+                                  port: nextPort
+                                })
+                              },
+                              className: cn(
+                                'flex flex-col items-center gap-1 rounded-[5px] border px-1 py-2 text-[10px]',
+                                selected
+                                  ? 'border-primary bg-primary/5 text-(--ui-text-primary)'
+                                  : 'border-(--ui-stroke-secondary) text-(--ui-text-secondary) hover:bg-(--ui-bg-secondary)'
+                              ),
+                              children: [
+                                jsx(DatabaseLogo, {
+                                  kind: card.kind,
+                                  flavor: card.flavor,
+                                  size: 24
+                                }),
+                                jsx('span', { className: 'truncate', children: card.label })
+                              ]
+                            },
+                            `${card.kind}:${card.flavor || ''}`
+                          )
+                        })
+                      }),
+                  !['mcp', 'http', 'sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                     ? jsx(Field, {
                         label: 'Port',
                         children: jsx(Input, {
@@ -5149,7 +5190,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                       })
                     ]
                   })
-                : (draft.kind || 'postgres') === 'sqlite'
+                : ['sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                   ? null
                   : jsx(Field, {
                       key: 'host',
@@ -5193,7 +5234,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                       onChange: set('dbname')
                     })
                   }),
-                  (draft.kind || 'postgres') === 'sqlite'
+                  ['sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                     ? null
                     : jsx(Field, {
                         key: 'user',
@@ -5260,7 +5301,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                     })
                   })
                 : null,
-              !['mcp', 'http', 'sqlite'].includes(draft.kind || 'postgres')
+              !['mcp', 'http', 'sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                 ? jsx(Field, {
                     label: 'Password',
                     hint: editing ? 'Leave blank to keep the saved password.' : undefined,
@@ -5288,7 +5329,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                     })
                   })
                 : null,
-              !['mysql', 'mcp', 'http', 'sqlite', 'sqlserver',
+              !['mysql', 'mcp', 'http', 'sqlite', 'duckdb', 'sqlserver',
                 ].includes(draft.kind || 'postgres')
                 ? jsx(Field, {
                 label: 'SSL mode',
@@ -5378,7 +5419,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
                     ]
                   })
                 : null,
-              ['mcp', 'http', 'sqlite'].includes(draft.kind || 'postgres')
+              ['mcp', 'http', 'sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                 ? null
                 : jsxs('div', {
                 key: 'ssh',
@@ -5701,7 +5742,7 @@ function emptyDraft() {
     ai_schema: true,
     ai_query: true,
     ssh_host: '',
-    ssh_user: 'root',
+    ssh_user: '',
     ssh_port: 22,
     ssh_key: '',
     mcp_server: '',
@@ -6703,7 +6744,13 @@ function ViewSwitcher({ tab, onTab, kind }) {
 export function DbDesk({ onHome, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
   const [connections, setConnections] = useState([])
   const [loaded, setLoaded] = useState(false)
-  const [activeId, setActiveId] = useState(readActive)
+  // An edit is not an open: when the workspace was entered to edit one connection, it must not also restore
+  // (and connect to) whatever was open last time. The draft owns the screen until it is closed or saved.
+  const [activeId, setActiveId] = useState(() =>
+    startNew || editConnectionId ? '' : readActive()
+  )
+  // false while a draft owns the screen: no connection is opened until one is asked for
+  const autoOpen = useRef(!(startNew || editConnectionId))
   const [tree, setTree] = useState([])
   const [treeLoading, setTreeLoading] = useState(false)
   const [treeVersion, setTreeVersion] = useState(0)
@@ -6765,8 +6812,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     const connection = connections.find((item) => item.id === editConnectionId)
     if (!connection) return
     editHandled.current = true
-    setActiveId(connection.id)
-    writeActive(connection.id)
+    // Editing is not opening. Selecting the connection here would load its tree (and, for a server, open a
+    // socket) just because someone asked to change a field.
     setDraft({ ...emptyDraft(), ...connection, password: '' })
   }, [editConnectionId, connections])
 
@@ -6884,6 +6931,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       setLoaded(true)
       setActiveId((current) => {
         if (current && list.some((conn) => conn.id === current)) return current
+        // Entering the workspace to edit or create one connection must not quietly open the first connection
+        // in the list — that is the difference between changing a field and loading a database.
+        if (!autoOpen.current) return current
         const next = list.length > 0 ? list[0].id : ''
         writeActive(next)
         return next
@@ -8937,6 +8987,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const editConnection = (id) => {
     const connection = connections.find((entry) => entry.id === id)
     if (!connection) return
+    // the drawer only: no setActiveId, no tree fetch, no connection made
     setDraft({ ...emptyDraft(), ...connection, password: '' })
   }
 
