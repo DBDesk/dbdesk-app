@@ -558,6 +558,12 @@ async fn mcp_logout(State(app): State<App>, Json(body): Json<Value>) -> Api<Valu
 
 // --------------------------------------------------------------------------- read-only panels
 
+async fn connection_functions(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
+    let connection = connectable(&app, &id).await?;
+    let database = database_of(&connection, &query.database);
+    Ok(Json(panels::functions(&connection, &database).await?))
+}
+
 async fn connection_activity(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
     let connection = connectable(&app, &id).await?;
     Ok(Json(panels::activity(&connection).await?))
@@ -1440,6 +1446,72 @@ fn reads_only(sql: &str) -> bool {
     starts_read && !forbidden.iter().any(|word| lower.contains(word))
 }
 
+/// Every route, in one place, so a duplicate method/route pair fails at build time instead of at launch.
+fn router(app: App) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/prefs", get(get_prefs).post(set_prefs))
+        .route("/api/ui-state", get(get_ui_state).post(set_ui_state))
+        .route("/api/connection-drafts", get(list_drafts))
+        .route("/api/connection-drafts/{id}/{action}", post(decide_draft))
+        .route("/api/views", get(list_views).post(save_view))
+        .route("/api/views/{id}", post(save_view).delete(delete_view))
+        .route("/api/queries/history", get(query_history).delete(clear_history))
+        .route("/api/queries/saved", get(saved_queries).post(save_query))
+        .route("/api/queries/saved/{id}", delete(delete_query))
+
+        .route("/api/connections/{id}/tree", get(tree))
+        .route("/api/connections/{id}/columns", get(columns))
+        .route("/api/table/rows", post(table_rows))
+        .route("/api/query", post(run_query))
+        .route("/api/export", get(export))
+        .route("/api/import", post(import))
+        .route("/api/ai/config", get(ai_config).post(ai_config_save))
+        .route("/api/ai/models", post(ai_models))
+        .route("/api/ai/sql", post(ai_ask))
+        .route("/api/approvals", get(approvals_queue).post(approval_request))
+        // the window saves with POST /api/connections; /connections/save stays as an alias for scripts
+        .route("/api/connections", get(connections).post(connection_save))
+        .route("/api/connections/save", post(connection_save))
+        .route("/api/connections/{id}", delete(connection_delete))
+        .route("/api/connections/test", post(connection_test))
+        .route("/api/connections/{id}/databases", get(connection_databases))
+        .route("/api/connections/{id}/activity", get(connection_activity))
+        .route("/api/connections/{id}/ddl", get(connection_ddl))
+        .route("/api/connections/{id}/indexes", get(connection_indexes))
+        .route("/api/connections/{id}/db-hints", get(connection_db_hints))
+        .route("/api/connections/{id}/functions", get(connection_functions))
+        .route("/api/connections/{id}/wp-info", get(connection_wp_info))
+        .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/ai/complete", post(ai_complete))
+        .route("/api/ai/agent", post(ai_agent))
+        .route("/api/table/export", post(table_export))
+        .route("/api/ai/catalog", get(ai_catalog))
+        .route("/api/mcp/inspect", post(mcp_inspect))
+        .route("/api/mcp/authorize", post(mcp_authorize))
+        .route("/api/mcp/oauth/status", get(mcp_status))
+        .route("/api/mcp/logout", post(mcp_logout))
+        .route("/api/audit", get(audit_trail))
+        .route("/api/table/alter", post(table_alter))
+        .route("/api/table/drop", post(table_drop))
+        .route("/api/table/index", post(table_index))
+        .route("/api/table/sql", post(table_sql))
+        .route("/api/rows/insert", post(rows_insert))
+        .route("/api/rows/update", post(rows_update))
+        .route("/api/rows/delete", post(rows_delete))
+        .route("/api/rows/delete_bulk", post(rows_delete_bulk))
+        .route("/api/rows/import", post(rows_import))
+        .route("/api/mongo/docs/{action}", post(mongo_docs))
+        .route("/api/approvals/queue", get(approvals_queue))
+        .route("/api/approvals/{id}/decision", post(approval_decision))
+        .route("/api/cancel/{token}", post(cancel_query))
+
+        .route("/api/write", post(run_write))
+        .fallback(static_file)
+        .route("/api/tunnel", post(open_tunnel))
+        .with_state(app)
+}
+
 // --------------------------------------------------------------------------- the window itself
 
 /// Where the built UI sits. The bundle puts it beside the binary; development has it in `ui/dist`.
@@ -1537,66 +1609,7 @@ async fn main() {
         store,
         tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
     };
-    let router = Router::new()
-        .route("/api/health", get(health))
-        .route("/api/prefs", get(get_prefs).post(set_prefs))
-        .route("/api/ui-state", get(get_ui_state).post(set_ui_state))
-        .route("/api/connection-drafts", get(list_drafts))
-        .route("/api/connection-drafts/{id}/{action}", post(decide_draft))
-        .route("/api/views", get(list_views).post(save_view))
-        .route("/api/views/{id}", post(save_view).delete(delete_view))
-        .route("/api/queries/history", get(query_history).delete(clear_history))
-        .route("/api/queries/saved", get(saved_queries).post(save_query))
-        .route("/api/queries/saved/{id}", delete(delete_query))
-
-        .route("/api/connections", get(connections))
-        .route("/api/connections/{id}/tree", get(tree))
-        .route("/api/connections/{id}/columns", get(columns))
-        .route("/api/table/rows", post(table_rows))
-        .route("/api/query", post(run_query))
-        .route("/api/export", get(export))
-        .route("/api/import", post(import))
-        .route("/api/ai/config", get(ai_config).post(ai_config_save))
-        .route("/api/ai/models", post(ai_models))
-        .route("/api/ai/sql", post(ai_ask))
-        .route("/api/approvals", get(approvals_queue).post(approval_request))
-        .route("/api/connections/save", post(connection_save))
-        .route("/api/connections/{id}", delete(connection_delete))
-        .route("/api/connections/test", post(connection_test))
-        .route("/api/connections/{id}/databases", get(connection_databases))
-        .route("/api/connections/{id}/activity", get(connection_activity))
-        .route("/api/connections/{id}/ddl", get(connection_ddl))
-        .route("/api/connections/{id}/indexes", get(connection_indexes))
-        .route("/api/connections/{id}/db-hints", get(connection_db_hints))
-        .route("/api/connections/{id}/wp-info", get(connection_wp_info))
-        .route("/api/connections/{id}/redis/value", get(connection_redis_value))
-        .route("/api/ai/complete", post(ai_complete))
-        .route("/api/ai/agent", post(ai_agent))
-        .route("/api/table/export", post(table_export))
-        .route("/api/ai/catalog", get(ai_catalog))
-        .route("/api/mcp/inspect", post(mcp_inspect))
-        .route("/api/mcp/authorize", post(mcp_authorize))
-        .route("/api/mcp/oauth/status", get(mcp_status))
-        .route("/api/mcp/logout", post(mcp_logout))
-        .route("/api/audit", get(audit_trail))
-        .route("/api/table/alter", post(table_alter))
-        .route("/api/table/drop", post(table_drop))
-        .route("/api/table/index", post(table_index))
-        .route("/api/table/sql", post(table_sql))
-        .route("/api/rows/insert", post(rows_insert))
-        .route("/api/rows/update", post(rows_update))
-        .route("/api/rows/delete", post(rows_delete))
-        .route("/api/rows/delete_bulk", post(rows_delete_bulk))
-        .route("/api/rows/import", post(rows_import))
-        .route("/api/mongo/docs/{action}", post(mongo_docs))
-        .route("/api/approvals/queue", get(approvals_queue))
-        .route("/api/approvals/{id}/decision", post(approval_decision))
-        .route("/api/cancel/{token}", post(cancel_query))
-
-        .route("/api/write", post(run_write))
-        .fallback(static_file)
-        .route("/api/tunnel", post(open_tunnel))
-        .with_state(app);
+    let router = router(app);
     let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
     let address = std::net::SocketAddr::from((ip, port));
     let listener = match tokio::net::TcpListener::bind(address).await {
@@ -1676,5 +1689,24 @@ mod completion_tests {
         assert_eq!(clean_completion(""), "");
         let long = "x".repeat(400);
         assert_eq!(clean_completion(&long).len(), 200, "a runaway answer is cut, not pasted");
+    }
+}
+
+#[cfg(test)]
+mod router_tests {
+    use super::*;
+
+    /// Building the table is what catches a duplicate `METHOD /path`: axum panics on overlap, and it panics at
+    /// launch — which is where the last one was found, by a person pressing Save.
+    #[test]
+    fn the_route_table_builds() {
+        let dir = tempfile::tempdir().expect("temp");
+        std::fs::create_dir_all(dir.path().join("data")).expect("data");
+        let store = Store::open_at(dir.path().to_path_buf()).expect("store");
+        let app = App {
+            store,
+            tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        let _ = router(app);
     }
 }

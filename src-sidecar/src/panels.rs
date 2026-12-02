@@ -173,6 +173,47 @@ pub async fn redis_value(connection: &Connection, key: &str) -> Result<Value, Ap
     }))
 }
 
+/// The stored routines, for the SQL editor's completion and quick-open. An engine with no catalogue of functions
+/// says so instead of returning an empty list that reads like "this database has none".
+pub async fn functions(connection: &Connection, database: &str) -> Result<Value, ApiError> {
+    let family = engine::family(&connection.kind);
+    let (sql, note) = match family {
+        "postgres" => (
+            "SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) \
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2",
+            "",
+        ),
+        "mysql" => (
+            "SELECT ROUTINE_SCHEMA, ROUTINE_NAME, COALESCE(ROUTINE_TYPE, '') \
+             FROM information_schema.ROUTINES ORDER BY 1, 2",
+            "",
+        ),
+        "mssql" => (
+            "SELECT SCHEMA_NAME(schema_id), name, type_desc FROM sys.objects \
+             WHERE type IN ('FN', 'IF', 'TF', 'P') ORDER BY 1, 2",
+            "",
+        ),
+        _ => ("", "This engine has no stored functions to list."),
+    };
+    if sql.is_empty() {
+        return Ok(json!({ "functions": [], "note": note }));
+    }
+    let page = engine::run(connection, database, sql, 2000).await?;
+    let functions = page
+        .rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "schema": row.first().cloned().unwrap_or(Value::Null),
+                "name": row.get(1).cloned().unwrap_or(Value::Null),
+                "args": row.get(2).cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({ "functions": functions }))
+}
+
 /// Names for the database picker: a WordPress database gets its site's host, the rest stay as they are.
 pub async fn database_hints(connection: &Connection) -> Result<Value, ApiError> {
     if engine::family(&connection.kind) != "mysql" {
