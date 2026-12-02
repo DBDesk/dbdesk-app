@@ -18,6 +18,7 @@ mod gateway;
 mod nosql;
 mod oracle;
 mod rest_http;
+mod state;
 mod store;
 mod transfer;
 mod tunnel;
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -227,6 +228,90 @@ struct AiAskBody {
     dialect: String,
     #[serde(default)]
     connection_id: String,
+}
+
+// --------------------------------------------------------------------------- the app's own memory
+
+async fn get_prefs(State(app): State<App>) -> Api<Value> {
+    let prefs = state::prefs(&app.store.data_dir());
+    Ok(Json(json!({
+        "notifications": prefs.notifications,
+        "appearance": prefs.appearance,
+        "query_timeout": prefs.query_timeout,
+    })))
+}
+
+async fn set_prefs(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let map = body.as_object().cloned().unwrap_or_default();
+    let prefs = state::save_prefs(&app.store.data_dir(), &map)?;
+    Ok(Json(json!({
+        "notifications": prefs.notifications,
+        "appearance": prefs.appearance,
+        "query_timeout": prefs.query_timeout,
+    })))
+}
+
+async fn get_ui_state(State(app): State<App>) -> Api<Value> {
+    let value = state::read("ui-state.json", &app.store.data_dir());
+    Ok(Json(if value.is_object() { value } else { json!({}) }))
+}
+
+async fn set_ui_state(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let map = body.as_object().cloned().unwrap_or_default();
+    Ok(Json(state::merge_ui_state(&app.store.data_dir(), &map)?))
+}
+
+async fn list_drafts(State(app): State<App>) -> Api<Value> {
+    Ok(Json(json!({ "drafts": state::drafts(&app.store.data_dir()) })))
+}
+
+async fn decide_draft(State(app): State<App>, Path((id, action)): Path<(String, String)>) -> Api<Value> {
+    let draft = state::decide_draft(&app.store.data_dir(), &id, &action)?;
+    Ok(Json(json!({ "draft": draft })))
+}
+
+async fn list_views(State(app): State<App>) -> Api<Value> {
+    Ok(Json(json!({ "views": state::views(&app.store.data_dir()) })))
+}
+
+async fn save_view(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let map = body.as_object().cloned().unwrap_or_default();
+    Ok(Json(json!({ "view": state::save_view(&app.store.data_dir(), &map)? })))
+}
+
+async fn delete_view(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    state::delete_view(&app.store.data_dir(), &id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn query_history(State(app): State<App>, Query(query): Query<HistoryQuery>) -> Api<Value> {
+    let items = state::history(&app.store.data_dir(), query.limit.unwrap_or(100).min(500));
+    Ok(Json(json!({ "history": items })))
+}
+
+async fn clear_history(State(app): State<App>) -> Api<Value> {
+    state::clear_history(&app.store.data_dir())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn saved_queries(State(app): State<App>) -> Api<Value> {
+    Ok(Json(json!({ "saved": state::saved(&app.store.data_dir()) })))
+}
+
+async fn save_query(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let map = body.as_object().cloned().unwrap_or_default();
+    Ok(Json(json!({ "saved": state::save_query(&app.store.data_dir(), &map)? })))
+}
+
+async fn delete_query(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    state::delete_saved(&app.store.data_dir(), &id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn ai_config(State(app): State<App>) -> Api<Value> {
@@ -719,11 +804,26 @@ async fn run_query(State(app): State<App>, Json(body): Json<QueryBody>) -> Api<V
     let limit = body.limit.unwrap_or(1000).clamp(1, engine::MAX_ROWS);
     let started = Instant::now();
     let page = engine::run(&connection, &database, &sql, limit).await?;
+    let elapsed = started.elapsed().as_millis() as u64;
+    // the history panel is built from what was actually run, not from what was typed and abandoned
+    let _ = state::push_history(
+        &app.store.data_dir(),
+        json!({
+            "sql": sql,
+            "connection_id": body.connection_id,
+            "connection_name": connection.name,
+            "database": database,
+            "rows": page.rows.len(),
+            "duration_ms": elapsed,
+            "at": approvals::epoch(),
+        }),
+        200,
+    );
     Ok(Json(json!({
         "columns": page.columns,
         "rows": page.rows,
         "truncated": page.truncated,
-        "duration_ms": started.elapsed().as_millis() as u64,
+        "duration_ms": elapsed,
     })))
 }
 
@@ -765,6 +865,16 @@ async fn main() {
     };
     let router = Router::new()
         .route("/api/health", get(health))
+        .route("/api/prefs", get(get_prefs).post(set_prefs))
+        .route("/api/ui-state", get(get_ui_state).post(set_ui_state))
+        .route("/api/connection-drafts", get(list_drafts))
+        .route("/api/connection-drafts/{id}/{action}", post(decide_draft))
+        .route("/api/views", get(list_views).post(save_view))
+        .route("/api/views/{id}", post(save_view).delete(delete_view))
+        .route("/api/queries/history", get(query_history).delete(clear_history))
+        .route("/api/queries/saved", get(saved_queries).post(save_query))
+        .route("/api/queries/saved/{id}", delete(delete_query))
+
         .route("/api/connections", get(connections))
         .route("/api/connections/{id}/tree", get(tree))
         .route("/api/connections/{id}/columns", get(columns))
