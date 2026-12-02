@@ -253,3 +253,65 @@ mod tests {
         assert!(settings.ai_complete);
     }
 }
+
+/// A whole conversation, for the agent loop that has to see its own previous actions.
+pub async fn chat(
+    settings: &AiSettings,
+    token: &str,
+    messages: &[Value],
+    timeout: Duration,
+) -> Result<String, ApiError> {
+    if token.trim().is_empty() {
+        return Err(bad_request("AI is not configured: add an API key in AI settings"));
+    }
+    let base = settings.base_url.trim().trim_end_matches('/').to_string();
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(bad_request("the AI base URL must start with http:// or https://"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|error| internal("AI", error))?;
+    let url = format!("{base}/chat/completions");
+    let mut payload = json!({
+        "model": settings.model,
+        "temperature": 0,
+        "messages": messages,
+        "response_format": { "type": "json_object" },
+    });
+    let mut response = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|error| internal("AI", error))?;
+    let mut status = response.status();
+    let mut text = response.text().await.map_err(|error| internal("AI", error))?;
+    if !status.is_success() {
+        // not every OpenAI-compatible server knows `response_format`
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("response_format");
+        }
+        response = client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|error| internal("AI", error))?;
+        status = response.status();
+        text = response.text().await.map_err(|error| internal("AI", error))?;
+    }
+    if !status.is_success() {
+        let first = text.lines().next().unwrap_or("").chars().take(300).collect::<String>();
+        return Err(bad_request(format!("AI provider answered {status}: {first}")));
+    }
+    let envelope: Value = serde_json::from_str(&text)
+        .map_err(|_| bad_request("the AI provider answered something that is not JSON"))?;
+    Ok(envelope
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string())
+}

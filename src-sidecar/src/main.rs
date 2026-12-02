@@ -13,9 +13,11 @@
 mod ai;
 mod approvals;
 mod cassandra;
+mod agent;
 mod connections;
 mod ddl;
 mod engine;
+mod mcp;
 mod panels;
 mod gateway;
 mod mutate;
@@ -306,6 +308,58 @@ async fn table_sql(State(app): State<App>, Json(body): Json<Value>) -> Api<Value
     let connection = connectable(&app, connection_id).await?;
     let sql = ddl::query_preview(&connection, &body)?;
     Ok(Json(json!({ "sql": sql })))
+}
+
+// --------------------------------------------------------------------------- the AI agent
+
+async fn ai_agent(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    Ok(Json(agent::run(&app.store, &app.store.data_dir(), &body, 6).await?))
+}
+
+async fn ai_catalog(State(app): State<App>) -> Api<Value> {
+    let catalog = agent::scope(&app.store, None)
+        .iter()
+        .map(agent::catalog_entry)
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "connections": catalog })))
+}
+
+// --------------------------------------------------------------------------- MCP servers
+
+async fn mcp_inspect(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let url = body.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if url.is_empty() {
+        return Err(bad_request("the MCP server URL is required"));
+    }
+    let token = mcp::access_token(&app.store, &app.store.data_dir(), &url).await?;
+    let tools = mcp::tools(&url, &token).await?;
+    if tools.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "MCP server returned no tools".to_string(),
+        ));
+    }
+    Ok(Json(mcp::inspect(&tools)))
+}
+
+async fn mcp_authorize(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let url = body.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if url.is_empty() {
+        return Err(bad_request("the MCP server URL is required"));
+    }
+    Ok(Json(mcp::authorize(&app.store, &app.store.data_dir(), &url).await?))
+}
+
+async fn mcp_status(State(app): State<App>, Query(query): Query<TableQuery>) -> Api<Value> {
+    Ok(Json(mcp::status(&app.store.data_dir(), &query.key)))
+}
+
+async fn mcp_logout(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let url = body.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    if !url.is_empty() {
+        mcp::logout(&app.store.data_dir(), url)?;
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 // --------------------------------------------------------------------------- read-only panels
@@ -1241,6 +1295,12 @@ async fn main() {
         .route("/api/connections/{id}/db-hints", get(connection_db_hints))
         .route("/api/connections/{id}/wp-info", get(connection_wp_info))
         .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/ai/agent", post(ai_agent))
+        .route("/api/ai/catalog", get(ai_catalog))
+        .route("/api/mcp/inspect", post(mcp_inspect))
+        .route("/api/mcp/authorize", post(mcp_authorize))
+        .route("/api/mcp/oauth/status", get(mcp_status))
+        .route("/api/mcp/logout", post(mcp_logout))
         .route("/api/audit", get(audit_trail))
         .route("/api/table/alter", post(table_alter))
         .route("/api/table/drop", post(table_drop))

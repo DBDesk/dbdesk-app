@@ -270,7 +270,7 @@ pub async fn http_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiEr
 }
 
 /// JSON, or an SSE-framed `data:` line, which is what MCP servers stream even when asked for JSON.
-fn parse_envelope(text: &str) -> Result<Value, ApiError> {
+pub fn parse_envelope(text: &str) -> Result<Value, ApiError> {
     if let Ok(value) = serde_json::from_str::<Value>(text) {
         return Ok(value);
     }
