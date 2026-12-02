@@ -12,6 +12,14 @@ on:
 permissions:
   contents: read
 
+# Three pushes in an hour used to mean three six-platform builds competing for the same macOS runners, and the
+# newest one — the one whose artifacts matter — was cancelled after fifteen minutes in the queue. A new push to
+# main now supersedes the build of the previous commit. A tag is never cancelled: its build is what the release
+# job is waiting for.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
 jobs:
   backend:
     runs-on: ubuntu-latest
