@@ -27,7 +27,7 @@ vertica-python>=1.4
 # Cassandra: CQL. Same shape as psycopg above — cassandra-driver publishes no win_arm64
 # wheel, and building it there needs MSVC plus libev, so Windows on ARM gets every other
 # engine and a clear "not installed" message for Cassandra instead of a broken installer.
-cassandra-driver>=3.29; platform_machine != "ARM64"
+cassandra-driver>=3.30.1; platform_machine != "ARM64"
 certifi>=2026.11.20
 pymongo>=4.20.2
 redis>=8.2.0
