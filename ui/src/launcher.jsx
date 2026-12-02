@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge, Button, Codicon, cn, host, rest } from './sdk-shim.jsx'
 import { chord } from './platform.js'
+import { connectionTarget } from './connection-target.js'
 import { relaunchApp } from './updates.js'
 import { ExportDialog, ImportDialog } from './bundle-dialogs.jsx'
 import SetupDialog from './setup-dialog.jsx'
@@ -38,13 +39,9 @@ function kindOf(connection) {
   return KINDS[key] || { label: key, icon: 'database', tone: 'text-(--ui-text-tertiary)' }
 }
 
-function targetOf(connection) {
-  const kind = connection.kind || 'postgres'
-  if (kind === 'sqlite') return connection.dbname || ''
-  if (kind === 'mcp') return connection.mcp_server ? `MCP · ${connection.mcp_server}` : 'MCP'
-  if (kind === 'http') return connection.http_url || ''
-  return `${connection.host || ''}:${connection.port || ''}/${connection.dbname || ''}`
-}
+// The address line comes from one rule (ui/src/connection-target.js): a file is a path, a URL engine is its URL,
+// and only a server is host:port/database. Printing host:port/db for every engine produced `:///tmp/a.duckdb`.
+const targetOf = connectionTarget
 
 function ConnectionRow({ connection, onOpen, onExport, onMenu }) {
   const kind = kindOf(connection)

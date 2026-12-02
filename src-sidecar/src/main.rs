@@ -115,7 +115,14 @@ async fn health() -> Json<Value> {
 }
 
 async fn connections(State(app): State<App>) -> Api<Value> {
-    let list = app.store.public_connections().map_err(internal)?;
+    // the same shape a save returns: the list renders `http_url`, `mcp_url` and `ssh_host`, and a narrower
+    // payload left those rows looking empty (a gateway whose address the client was never told)
+    let list = app
+        .store
+        .all()
+        .iter()
+        .map(connections::public)
+        .collect::<Vec<_>>();
     Ok(Json(json!({ "connections": list })))
 }
 

@@ -11,7 +11,7 @@ use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 const AAD: &[u8] = b"dbdesk";
@@ -136,21 +136,6 @@ pub struct Connection {
     pub token: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct PublicConnection {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub host: String,
-    pub port: i64,
-    pub dbname: String,
-    pub user: String,
-    pub database: String,
-    pub readonly: bool,
-    pub production: bool,
-    pub group: String,
-}
-
 #[derive(Clone)]
 pub struct Store {
     home: PathBuf,
@@ -180,27 +165,6 @@ impl Store {
             Vec::new()
         };
         Ok(Store { home, connections: Arc::new(RwLock::new(connections)) })
-    }
-
-    pub fn public_connections(&self) -> Result<Vec<PublicConnection>, String> {
-        self.rows()
-            .iter()
-            .map(|connection| {
-                Ok(PublicConnection {
-                    id: connection.id.clone(),
-                    name: connection.name.clone(),
-                    kind: connection.kind.clone(),
-                    host: connection.host.clone(),
-                    port: connection.port,
-                    dbname: connection.dbname.clone(),
-                    user: connection.user.clone(),
-                    database: connection.database.clone(),
-                    readonly: connection.readonly,
-                    production: connection.production,
-                    group: connection.group.clone(),
-                })
-            })
-            .collect()
     }
 
     /// The stored connection, with its password unsealed when the store holds one.
@@ -422,9 +386,9 @@ mod tests {
         let store = Store::open_at(dir.path().to_path_buf()).expect("store opens");
         let connection = store.connection("pg").expect("connection");
         assert_eq!(connection.password.as_deref(), Some("s3cret"));
-        let public = store.public_connections().expect("public list");
-        assert_eq!(public.len(), 1);
-        assert_eq!(public[0].kind, "postgres");
+        let all = store.all();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind, "postgres");
     }
 
     #[test]

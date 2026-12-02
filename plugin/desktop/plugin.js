@@ -20,6 +20,57 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+// Where a connection *is*, as one line of text. Same rule as ui/src/connection-target.js, which the standalone
+// launcher imports; it is repeated here because this file is copied verbatim into the Hermes plugin and may only
+// import the SDK. `tests/test_connection_target.py` runs both copies against the same cases and fails if they
+// ever disagree.
+/* target-rule:start */
+const DBD_FILE_KINDS = ['sqlite', 'duckdb']
+const DBD_URL_KINDS = ['mcp', 'http', 'libsql']
+
+function dbdText(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function dbdAddress(connection) {
+  const host = dbdText(connection && connection.host)
+  const port = Number(connection && connection.port) || 0
+  if (host && port > 0) return `${host}:${port}`
+  return host
+}
+
+function dbdTarget(connection) {
+  if (!connection) return ''
+  const kind = dbdText(connection.kind) || 'postgres'
+  if (DBD_FILE_KINDS.indexOf(kind) !== -1) return dbdText(connection.dbname)
+  if (kind === 'mcp') {
+    const server = dbdText(connection.mcp_server) || dbdText(connection.mcp_url)
+    return server ? `MCP \u00b7 ${server}` : 'MCP'
+  }
+  if (DBD_URL_KINDS.indexOf(kind) !== -1) {
+    const url = dbdText(connection.http_url) || dbdText(connection.host)
+    if (!url) return dbdText(connection.dbname)
+    const port = Number(connection.port) || 0
+    const withPort = port > 0 && !/:\d+(\/|$)/.test(url) ? `${url}:${port}` : url
+    const database = dbdText(connection.dbname)
+    return database && !withPort ? database : withPort
+  }
+  const address = dbdAddress(connection)
+  const database = dbdText(connection.dbname)
+  if (address && database) return `${address}/${database}`
+  return address || database
+}
+
+function dbdEndpoint(connection) {
+  if (!connection) return ''
+  const kind = dbdText(connection.kind) || 'postgres'
+  if (DBD_FILE_KINDS.indexOf(kind) !== -1 || DBD_URL_KINDS.indexOf(kind) !== -1) return dbdTarget(connection)
+  const user = dbdText(connection.user)
+  const target = dbdTarget(connection)
+  return user ? `${user}@${target}` : target
+}
+/* target-rule:end */
+
 // Shortcut labels follow the platform: ⌘ on macOS, Ctrl everywhere else. This file is
 // also copied verbatim into the Hermes plugin, so the helpers live here rather than in
 // a shared module that the plugin build could not resolve.
@@ -9273,10 +9324,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                   jsx('span', {
                     key: 'h',
                     className: 'hidden min-w-0 truncate font-mono opacity-80 2xl:inline',
-                    children:
-                      (active.kind || 'postgres') === 'sqlite'
-                        ? active.dbname
-                        : `${active.user}@${active.host}:${active.port}/${active.dbname}`
+                    children: dbdEndpoint(active)
                   }),
                   active.ssh_host
                     ? jsx(Badge, {
