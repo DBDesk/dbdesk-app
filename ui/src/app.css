@@ -58,10 +58,13 @@ body {
   color: var(--foreground);
   font-family:
     ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-  font-size: 12.5px;
+  /* Integer sizes only. A fractional size (12.5px, 11.5px) lands glyphs on half pixels, and at 11–13px that is
+     exactly where text starts to look soft. */
+  font-size: 13px;
   line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  /* No `-webkit-font-smoothing: antialiased` and no `text-rendering: optimizeLegibility`: on macOS the first
+     swaps subpixel rendering for grayscale (thinner, softer), and the second pushes WebKit onto its kerning
+     path, which is visibly the softest of the combinations measured. The platform default is the crisp one. */
 }
 
 /* Toast layer for host.notify() */
@@ -113,7 +116,7 @@ body {
   border-radius: 6px;
   background: var(--ui-bg-chrome);
   color: var(--ui-text-primary);
-  font-size: 11.5px;
+  font-size: 12px;
   box-shadow: 0 10px 30px rgb(0 0 0 / 0.22);
 }
 .dbd-update-pill .codicon { color: var(--primary); flex: none; }
