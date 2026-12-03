@@ -331,7 +331,8 @@ fn local_join(sources: &[Source], join_sql: &str) -> Result<Value, ApiError> {
     }
     let started = std::time::Instant::now();
     let mut statement = db.prepare(&checked).map_err(|error| bad_request(format!("local join: {error}")))?;
-    let column_names: Vec<String> = statement.column_names().iter().map(|name| name.to_string()).collect();
+    // rusqlite 0.43 hands the names back as an iterator, not a slice
+    let column_names: Vec<String> = statement.column_names().into_iter().map(|name| name.to_string()).collect();
     let mut rows = statement
         .query([])
         .map_err(|error| bad_request(format!("local join: {error}")))?;

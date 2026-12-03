@@ -1073,7 +1073,7 @@ pub mod sqlite {
         let mut statement = db.prepare(sql).map_err(|error| internal("SQLite", error))?;
         let columns: Vec<ColumnOut> = statement
             .columns()
-            .iter()
+            .into_iter()
             .map(|column| ColumnOut {
                 name: column.name().to_string(),
                 kind: column.decl_type().unwrap_or("").to_string(),
