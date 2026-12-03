@@ -5,7 +5,7 @@ Run it against a scratch instance of the app (desktop mode, throwaway DBDESK_HOM
 then frame the results with scripts/frame-window.py:
 
     scripts/make-demo-db.py /tmp/dbdesk-shots
-    PORT=8930 DBDESK_HOME=/tmp/dbdesk-shots-home python backend/app.py &
+    PORT=8930 DBDESK_HOME=/tmp/dbdesk-shots-home src-sidecar/target/release/dbdesk-sidecar &
     scripts/capture-screenshots.py http://127.0.0.1:8930 docs/img/src
     scripts/frame-window.py docs/img/src docs/img
 

@@ -15,7 +15,8 @@ ui:
 engine:
 	cargo run --manifest-path src-sidecar/Cargo.toml
 
-# The Python backend is still what the Hermes plugin and `dbdesk` CLI run.
+# The single-tenant web build (`DBDESK_SERVER=1`, login + CSRF) is still the Python backend: the
+# Rust engine has no login gate. `make server` runs that one, not the desktop app.
 server: ui
 	$(PYTHON) backend/app.py
 
