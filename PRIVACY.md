@@ -40,7 +40,7 @@ identifier, and no server of ours that the app talks to. You can verify this wit
 
 ## Server mode
 
-`DBDESK_SERVER=1` runs the same build as a single-tenant web app **on your own machine or
+`DBDESK_SERVER=1` runs the same engine as a single-tenant web app **on your own machine or
 VPS**. In that mode:
 
 - your browser talks to your server; the credentials stay in that container's data

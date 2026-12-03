@@ -24,6 +24,7 @@ mod mutate;
 mod nosql;
 mod oracle;
 mod rest_http;
+mod server_mode;
 mod state;
 mod store;
 mod transfer;
@@ -101,6 +102,8 @@ struct App {
     /// Open SSH forwards, by connection id. A tunnel is a thing that is running, so it lives here, not on disk.
     tunnels: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, u16>>>,
     store: Store,
+    /// Server mode's sessions and login throttle. Present always; only enforced when `DBDESK_SERVER=1`.
+    gate: std::sync::Arc<server_mode::ServerMode>,
 }
 
 // --------------------------------------------------------------------------- routes
@@ -1448,8 +1451,35 @@ fn reads_only(sql: &str) -> bool {
 
 /// Every route, in one place, so a duplicate method/route pair fails at build time instead of at launch.
 fn router(app: App) -> Router {
+    let gate = app.gate.clone();
+    let everything = api_routes(app);
+    if !server_mode::server_mode() {
+        return everything;
+    }
+    // Server mode: the API is behind a login, writes need the CSRF token, and `/` serves the sign-in page. The
+    // guard wraps the *whole* table — the static shell included — because the sign-in page has to be what an
+    // unauthenticated visitor gets at `/`, exactly as the Python build did. `/api/auth/*` is exempt inside the
+    // guard, which is how a session comes into being in the first place.
+    Router::new()
+        .merge(auth_routes(gate.clone()))
+        .merge(everything.layer(axum::middleware::from_fn_with_state(gate, server_mode::guard)))
+}
+
+/// The sign-in surface. These four are public by design: they are how a session comes into being.
+fn auth_routes(gate: std::sync::Arc<server_mode::ServerMode>) -> Router {
+    Router::new()
+        .route("/api/auth/login", post(server_mode::login))
+        .route("/api/auth/logout", post(server_mode::logout))
+        .route("/api/auth/session", get(server_mode::session))
+        .route("/login", get(server_mode::login_form))
+        .with_state(gate)
+}
+
+fn api_routes(app: App) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        // The container's HEALTHCHECK cannot hold a session, so this one path stays public in server mode.
+        .route("/health", get(health))
         .route("/api/prefs", get(get_prefs).post(set_prefs))
         .route("/api/ui-state", get(get_ui_state).post(set_ui_state))
         .route("/api/connection-drafts", get(list_drafts))
@@ -1608,6 +1638,7 @@ async fn main() {
     let app = App {
         store,
         tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        gate: server_mode::ServerMode::new(),
     };
     let router = router(app);
     let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
@@ -1706,6 +1737,7 @@ mod router_tests {
         let app = App {
             store,
             tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            gate: server_mode::ServerMode::new(),
         };
         let _ = router(app);
     }

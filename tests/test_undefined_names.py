@@ -210,12 +210,6 @@ class PostgresPathTest(unittest.TestCase):
 class ErrorSurfaceTest(unittest.TestCase):
     """An unexpected failure must name itself in the UI, not answer "Internal Server Error"."""
 
-    def test_the_app_has_a_handler_that_reports_the_exception(self):
-        source = (BACKEND / "app.py").read_text(encoding="utf-8")
-        self.assertIn("@app.exception_handler(Exception)", source)
-        self.assertIn('"detail": f"{type(exc).__name__}: {exc}"', source)
-        self.assertIn("traceback.print_exception", source, "the stack belongs in the log, not the UI")
-
     def test_the_ui_shows_the_detail_it_is_given(self):
         plugin = (ROOT / "ui" / "src" / "plugin.js").read_text(encoding="utf-8")
         self.assertIn("function errText(error)", plugin)

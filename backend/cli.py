@@ -31,7 +31,10 @@ import csv
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import dbdesk_api as api
@@ -318,12 +321,35 @@ def cmd_export(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    os.environ.setdefault("DBDESK_PORT", str(args.port))
-    import app as server
+    """Run the engine — the same binary the app runs, in server mode if you ask for it.
 
-    sys.argv = [sys.argv[0]]
-    server.main()
-    return 0
+    The API used to be a Python server (`backend/app.py`); the server *is* the Rust engine now, so this hands over
+    to it rather than reimplementing the launch. The engine serves the window and, with DBDESK_SERVER=1, the login
+    gate as well.
+    """
+    binary = _engine_binary()
+    if not binary:
+        print(
+            "dbdesk: no engine binary found — build it with scripts/build-sidecar.sh "
+            "(or run the installed app's dbdesk-server)",
+            file=sys.stderr,
+        )
+        return 1
+    os.environ.setdefault("PORT", str(args.port))
+    return subprocess.call([binary])
+
+
+def _engine_binary() -> str:
+    """The engine next to this checkout, an installed app, or on PATH."""
+    here = Path(__file__).resolve().parent.parent
+    for candidate in (
+        here / "src-sidecar" / "target" / "release" / "dbdesk-sidecar",
+        here / "src-tauri" / "sidecar" / "dbdesk-server" / "dbdesk-server",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which("dbdesk-server") or shutil.which("dbdesk-sidecar")
+    return found or ""
 
 
 def cmd_mcp(_args) -> int:

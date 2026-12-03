@@ -3,6 +3,10 @@
 The same DB Desk, running on a host you control and reachable from a browser.
 One container, one operator, one password.
 
+The image holds **one Rust binary and the window** — no Python, no Node, no interpreter of any kind. The login
+gate, the sessions, the CSRF check and the login throttle are the engine's own (`src-sidecar/src/server_mode.rs`),
+so the hosted build and the desktop app cannot drift apart.
+
 ```bash
 # from the repository root
 export DBDESK_SERVER_PASSWORD='pick-something-long'

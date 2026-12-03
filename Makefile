@@ -1,4 +1,5 @@
 PYTHON ?= python3
+CARGO ?= cargo
 
 .PHONY: install ui engine server run app sidecar bundle test clean
 
@@ -15,10 +16,10 @@ ui:
 engine:
 	cargo run --manifest-path src-sidecar/Cargo.toml
 
-# The single-tenant web build (`DBDESK_SERVER=1`, login + CSRF) is still the Python backend: the
-# Rust engine has no login gate. `make server` runs that one, not the desktop app.
+# The single-tenant web build: the same engine, with the login gate switched on. No Python in the path.
 server: ui
-	$(PYTHON) backend/app.py
+	DBDESK_SERVER=1 DBDESK_UI_DIR=$(CURDIR)/ui/dist PORT=$${PORT:-8080} \
+		$(CARGO) run --release --manifest-path src-sidecar/Cargo.toml
 
 run: engine
 

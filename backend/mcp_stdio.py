@@ -1,6 +1,6 @@
 """Minimal MCP stdio bridge for DB Desk (stdlib only).
 
-Run as ``dbdesk-server mcp`` (bundled app) or ``python backend/app.py mcp``.
+Run as ``dbdesk-server mcp`` — the engine's own MCP stdio mode.
 It reads the bearer token from ``<app home>/data/mcp.json``, discovers the
 app's port from ``runtime.json`` and proxies newline-delimited JSON-RPC to
 ``POST /mcp``.
