@@ -62,7 +62,11 @@ jobs:
         include:
           - runner: macos-26-intel
             target: x86_64-apple-darwin
-          - runner: macos-26
+          # `macos-26` (arm64) has cancelled this job three releases in a row: the runner is never assigned,
+          # GitHub drops the queued job after fifteen minutes, and the release job then has no green build to
+          # publish. `macos-15` is the same architecture with capacity to spare, and the binary it produces has
+          # the same deployment target — the build host is not the product.
+          - runner: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     env:
