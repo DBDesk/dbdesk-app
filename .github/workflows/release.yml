@@ -26,14 +26,18 @@ jobs:
 
       # A tag is usually pushed seconds after the commit, while the build it needs is still
       # running. Failing immediately on that race burned two tags (v0.14.1 never published), so
-      # wait for the build instead: up to 45 minutes, then give up loudly.
+      # wait for the build instead, then give up loudly.
+      #
+      # 45 minutes was not enough: a cold-cache build of six platforms took ~50 (v0.17.0) and the
+      # publish job timed out while the last two legs were still linking. 90 is the window a cold
+      # Rust build with bundled DuckDB actually needs, and it costs nothing when the build is warm.
       - name: Wait for the successful build of this commit
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           SHA=$(git rev-parse HEAD)
-          deadline=$(( $(date +%s) + 45 * 60 ))
+          deadline=$(( $(date +%s) + 90 * 60 ))
           while :; do
             read -r RUN STATE < <(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml \
               --commit "$SHA" --limit 10 --json databaseId,status,conclusion \
