@@ -268,7 +268,7 @@ pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiErr
     }
     let envelope: Value = parse_envelope(&text)?;
     if let Some(error) = envelope.get("error") {
-        return Err(bad_request(format!("MCP: {}", first_line(&error.to_string()))));
+        return Err(bad_request(format!("MCP: {}", failure_message(&error.to_string()))));
     }
     let result = envelope.get("result").cloned().unwrap_or(Value::Null);
     if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
@@ -283,7 +283,7 @@ pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiErr
                     .join("\n")
             })
             .unwrap_or_default();
-        return Err(bad_request(text.chars().take(1000).collect::<String>()));
+        return Err(bad_request(failure_message(&text.chars().take(2000).collect::<String>())));
     }
     Ok(result)
 }
@@ -314,6 +314,48 @@ pub async fn http_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiEr
 }
 
 /// JSON, or an SSE-framed `data:` line, which is what MCP servers stream even when asked for JSON.
+/// What to show when a gateway reports an error *inside* a successful call — "tool errors", the shape MCP servers
+/// use for `query: Error 1049 (42000): Unknown database '0'`.
+///
+/// These arrive as a JSON object in a text block, and pasting that object at a person produced the banner
+/// `{"code":"db_unavailable","message":"query: Error 1049 (42000): Unknown database '0'"}` — the message they need,
+/// wrapped in the punctuation they do not. The words are extracted; the code is kept beside them because it is
+/// what a search or a colleague would recognise.
+pub fn failure_message(text: &str) -> String {
+    let trimmed = text.trim();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        let text_of = |key: &str| map.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty());
+        // a nested `error` may itself be an object with a message
+        let nested = map
+            .get("error")
+            .and_then(|error| error.as_object())
+            .and_then(|inner| inner.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let message = text_of("message")
+            .or(nested.clone())
+            .or_else(|| text_of("detail"))
+            .or_else(|| text_of("error"));
+        if let Some(message) = message {
+            // a code can sit on the outer object or inside the nested `error`; either is worth keeping
+            let code = text_of("code").or_else(|| {
+                map.get("error")
+                    .and_then(|error| error.as_object())
+                    .and_then(|inner| inner.get("code"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            });
+            return match code {
+                Some(code) => format!("{message} ({code})"),
+                None => message.to_string(),
+            };
+        }
+    }
+    first_line(trimmed)
+}
+
 pub fn parse_envelope(text: &str) -> Result<Value, ApiError> {
     if let Ok(value) = serde_json::from_str::<Value>(text) {
         return Ok(value);
@@ -502,5 +544,33 @@ mod row_shape_tests {
         let value = json!({ "rows": [[1, "Ali"], [2, "Siti"]] });
         let page = table_from_value(&value, 10).expect("parses");
         assert_eq!(page.rows[0], vec![json!(1), json!("Ali")]);
+    }
+}
+
+#[cfg(test)]
+mod failure_message_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_error_is_read_as_a_sentence() {
+        let text = r#"{"code":"db_unavailable","message":"query: Error 1049 (42000): Unknown database '0'"}"#;
+        assert_eq!(
+            failure_message(text),
+            "query: Error 1049 (42000): Unknown database '0' (db_unavailable)",
+            "the message without the braces, with the code kept beside it"
+        );
+    }
+
+    #[test]
+    fn a_nested_error_object_is_unwrapped() {
+        assert_eq!(failure_message(r#"{"error":{"message":"permission denied","code":"forbidden"}}"#), "permission denied (forbidden)");
+        assert_eq!(failure_message(r#"{"error":"timeout"}"#), "timeout");
+        assert_eq!(failure_message(r#"{"detail":"no such table"}"#), "no such table");
+    }
+
+    #[test]
+    fn plain_text_is_left_alone() {
+        assert_eq!(failure_message("connection refused"), "connection refused");
+        assert_eq!(failure_message(""), "");
     }
 }

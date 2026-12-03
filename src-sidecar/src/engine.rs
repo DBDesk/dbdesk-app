@@ -457,16 +457,36 @@ async fn gateway_table(connection: &Connection, database: &str) -> Result<Vec<Ta
             .to_string()
     };
     let page = gateway_run(connection, database, &sql, MAX_ROWS).await?;
-    Ok(page
-        .rows
+    Ok(tables_from_page(page))
+}
+
+/// Turn a gateway's answer into the table list, **by column name**.
+///
+/// Reading the columns by position assumed the server returns them in the order the query asked for. A gateway
+/// that answers object rows with no declared `columns` hands its keys back sorted — EST_ROWS, KIND, NAME,
+/// SCHEMA_NAME — so position 0 was `est_rows`, and a MySQL gateway was then asked for `SELECT * FROM `0`.`table``,
+/// which is the "Unknown database '0'" the user saw. The names we ask for are the contract; the positions are not.
+pub fn tables_from_page(page: Page) -> Vec<TableOut> {
+    let index = |candidates: &[&str], fallback: usize| -> usize {
+        page.columns
+            .iter()
+            .position(|column| candidates.iter().any(|name| column.name.eq_ignore_ascii_case(name)))
+            .unwrap_or(fallback)
+    };
+    let schema_at = index(&["schema_name", "schema", "table_schema", "database"], 0);
+    let name_at = index(&["name", "table_name"], 1);
+    let kind_at = index(&["kind", "table_type", "engine"], 2);
+    let rows_at = index(&["est_rows", "rows", "total_rows"], 3);
+    page.rows
         .into_iter()
+        .filter(|row| !row.is_empty())
         .map(|row| TableOut {
-            schema: row.first().map(text_of).unwrap_or_default(),
-            name: row.get(1).map(text_of).unwrap_or_default(),
-            kind: row.get(2).map(text_of).unwrap_or_else(|| "table".into()),
-            est_rows: row.get(3).and_then(Value::as_i64).unwrap_or(0),
+            schema: row.get(schema_at).map(text_of).unwrap_or_default(),
+            name: row.get(name_at).map(text_of).unwrap_or_default(),
+            kind: row.get(kind_at).map(text_of).map(|kind| kind.to_ascii_lowercase()).unwrap_or_else(|| "table".into()),
+            est_rows: row.get(rows_at).and_then(Value::as_i64).unwrap_or(0),
         })
-        .collect())
+        .collect()
 }
 
 // --------------------------------------------------------------------------- REST plumbing
@@ -1571,5 +1591,54 @@ pub mod clickhouse {
 
     fn escape(value: &str) -> String {
         value.replace('\\', "\\\\").replace('\'', "\\'")
+    }
+}
+
+#[cfg(test)]
+mod gateway_table_tests {
+    use super::*;
+    use crate::gateway::table_from_value;
+    use serde_json::json;
+
+    /// The exact shape a MySQL/Postgres MCP proxy answers with: object rows, no declared columns, sorted keys.
+    #[test]
+    fn gateway_tables_are_read_by_name_not_by_position() {
+        let value = json!({
+            "rows": [
+                {"EST_ROWS": 0, "KIND": "table", "NAME": "orders", "SCHEMA_NAME": "blogdb"},
+                {"EST_ROWS": 0, "KIND": "view", "NAME": "order_totals", "SCHEMA_NAME": "blogdb"}
+            ]
+        });
+        let page = table_from_value(&value, 100).expect("parses");
+        let tables = tables_from_page(page);
+        assert_eq!(tables[0].schema, "blogdb", "position 0 was est_rows, not the schema");
+        assert_eq!(tables[0].name, "orders");
+        assert_eq!(tables[0].kind, "table");
+        assert_eq!(tables[1].name, "order_totals");
+        assert_eq!(tables[1].kind, "view");
+    }
+
+    /// A server that declares its columns in the order we asked for must keep working.
+    #[test]
+    fn a_declared_order_still_maps_correctly() {
+        let value = json!({
+            "columns": [{"name": "schema_name"}, {"name": "name"}, {"name": "kind"}, {"name": "est_rows"}],
+            "rows": [{"schema_name": "public", "name": "customers", "kind": "table", "est_rows": 12}]
+        });
+        let page = table_from_value(&value, 100).expect("parses");
+        let tables = tables_from_page(page);
+        assert_eq!((tables[0].schema.as_str(), tables[0].name.as_str()), ("public", "customers"));
+        assert_eq!(tables[0].est_rows, 12);
+    }
+
+    /// Array rows keep their positional meaning.
+    #[test]
+    fn array_rows_still_work() {
+        let value = json!({ "rows": [["public", "orders", "table", 3]] });
+        let page = table_from_value(&value, 100).expect("parses");
+        let tables = tables_from_page(page);
+        assert_eq!(tables[0].schema, "public");
+        assert_eq!(tables[0].name, "orders");
+        assert_eq!(tables[0].est_rows, 3);
     }
 }
