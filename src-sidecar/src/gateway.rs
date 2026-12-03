@@ -133,6 +133,47 @@ fn rows_of_objects(items: &[Value], limit: i64) -> Page {
 }
 
 fn rows_page(columns: Vec<ColumnOut>, rows: &[Value], limit: i64) -> Page {
+    // A server may answer with rows as *objects keyed by column name* — `{"rows":[{"name":"orders",…}]}`, which is
+    // what a Postgres MCP gateway does. Treating such a row as one value put the whole JSON blob in a single cell,
+    // which is how the table list came to read `{"est_rows":0,"kind":"table","name":"…` instead of a table name.
+    let object_rows = rows.iter().any(|row| matches!(row, Value::Object(_)));
+    if object_rows {
+        // Declared columns set the order the server meant; anything else is appended in the order it appears.
+        let mut names: Vec<String> = columns
+            .iter()
+            .map(|column| column.name.clone())
+            .filter(|name| !name.is_empty())
+            .collect();
+        for row in rows {
+            if let Value::Object(map) = row {
+                for key in map.keys() {
+                    if !names.iter().any(|name| name == key) {
+                        names.push(key.clone());
+                    }
+                }
+            }
+        }
+        let ordered: Vec<ColumnOut> = names
+            .iter()
+            .map(|name| {
+                columns
+                    .iter()
+                    .find(|column| &column.name == name)
+                    .cloned()
+                    .unwrap_or_else(|| ColumnOut { name: name.clone(), kind: String::new() })
+            })
+            .collect();
+        let data: Vec<Vec<Value>> = rows
+            .iter()
+            .take(limit as usize)
+            .map(|row| match row {
+                Value::Object(_) => names.iter().map(|name| row.get(name).cloned().unwrap_or(Value::Null)).collect(),
+                other => vec![other.clone()],
+            })
+            .collect();
+        return Page { columns: ordered, rows: data, truncated: rows.len() as i64 > limit };
+    }
+
     let data: Vec<Vec<Value>> = rows
         .iter()
         .take(limit as usize)
@@ -406,5 +447,60 @@ mod gateway_tests {
     #[test]
     fn the_two_situations_do_not_read_the_same() {
         assert_ne!(auth_failure("MCP", 401, false), auth_failure("MCP", 401, true));
+    }
+}
+
+#[cfg(test)]
+mod row_shape_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// What a Postgres MCP gateway answers: rows as objects, not arrays.
+    #[test]
+    fn object_rows_keep_their_column_names() {
+        let value = json!({
+            "columns": [{"name": "schema_name"}, {"name": "name"}, {"name": "kind"}, {"name": "est_rows"}],
+            "rows": [
+                {"schema_name": "public", "name": "orders", "kind": "table", "est_rows": 0},
+                {"schema_name": "public", "name": "customers", "kind": "view", "est_rows": 0}
+            ]
+        });
+        let page = table_from_value(&value, 10).expect("parses");
+        let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["schema_name", "name", "kind", "est_rows"], "the server's column order wins");
+        assert_eq!(page.rows[0][1], json!("orders"), "a name must be a name, not the whole row");
+        assert_eq!(page.rows[1][2], json!("view"));
+    }
+
+    /// The bug exactly as it shipped: one cell holding `{"est_rows":0,"kind":"table","name":"…`.
+    #[test]
+    fn a_row_object_never_becomes_a_single_cell() {
+        let value = json!({ "rows": [{"name": "orders"}, {"name": "customers"}] });
+        let page = table_from_value(&value, 10).expect("parses");
+        assert_eq!(page.columns.len(), 1);
+        assert_eq!(page.columns[0].name, "name");
+        assert_eq!(page.rows[0].len(), 1, "one cell per column, never a serialised row");
+        assert_eq!(page.rows[0][0], json!("orders"));
+    }
+
+    /// Keys the server did not declare still get a column, in the order they appear.
+    #[test]
+    fn undeclared_keys_are_appended_after_the_declared_ones() {
+        let value = json!({
+            "columns": [{"name": "name"}],
+            "rows": [{"name": "orders", "schema_name": "public"}]
+        });
+        let page = table_from_value(&value, 10).expect("parses");
+        let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["name", "schema_name"]);
+        assert_eq!(page.rows[0][1], json!("public"));
+    }
+
+    /// Array rows keep working untouched.
+    #[test]
+    fn array_rows_are_still_taken_as_they_come() {
+        let value = json!({ "rows": [[1, "Ali"], [2, "Siti"]] });
+        let page = table_from_value(&value, 10).expect("parses");
+        assert_eq!(page.rows[0], vec![json!(1), json!("Ali")]);
     }
 }
