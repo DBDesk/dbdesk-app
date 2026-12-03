@@ -252,7 +252,11 @@ export default function Launcher({
     try {
       const { check } = await import('@tauri-apps/plugin-updater')
       const found = await check()
-      setUpdate(found || null)
+      // whatever the previous check left behind is a Rust-side handle nobody will install
+      setUpdate((previous) => {
+        if (previous && previous !== found) void previous.close?.().catch(() => {})
+        return found || null
+      })
       if (!found) setUpdateState('Up to date')
     } catch (error) {
       setUpdateState(`Check failed: ${error.message || error}`)

@@ -114,7 +114,19 @@ export async function installUpdate(update, onProgress) {
     }
   })
   writeStore(PENDING_KEY, JSON.stringify({ version: update.version, at: Date.now() }))
+  // `Update` holds a resource on the Rust side; installing consumes it, but the handle still has to
+  // be released. Best-effort: a thrown close must not turn a good install into a failed one.
+  try {
+    await update.close?.()
+  } catch {}
   return true
+}
+
+/** Release an update the user did not install. Harmless if it is already closed. */
+export async function discardUpdate(update) {
+  try {
+    await update?.close?.()
+  } catch {}
 }
 
 export async function relaunchApp() {
