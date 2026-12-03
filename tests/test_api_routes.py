@@ -120,6 +120,23 @@ class ApiRouteTest(unittest.TestCase):
                 )
         self.assertEqual(wrong, [], "405 in waiting: a method the route does not accept")
 
+    def test_every_query_parameter_the_window_sends_is_read_by_the_engine(self) -> None:
+        """The other half of a rename: a route can exist, accept the method, and still ignore the parameter.
+
+        That is how the MCP drawer sat on "Not authorized yet" after a successful authorization: the window asked
+        `/mcp/oauth/status?url=…` and the Rust handler read a field named `key`, so it was handed an empty string
+        and answered `authorized: false` forever. The path and the method were both right, so only the parameter
+        name could have caught it.
+        """
+        window = (ROOT / "ui" / "src" / "plugin.js").read_text(encoding="utf-8")
+        sent = set(re.findall(r"[?&]([a-z_][a-z0-9_]*)=", window))
+        self.assertTrue(sent, "the window should send query parameters somewhere")
+
+        engine = (ROOT / "src-sidecar" / "src" / "main.rs").read_text(encoding="utf-8")
+        declared = set(re.findall(r"\n\s+([a-z_][a-z0-9_]*):\s*(?:String|Option<[^>]+>|i64|u32|bool),", engine))
+        missing = sorted(sent - declared)
+        self.assertEqual(missing, [], f"the window sends these, the engine never reads them: {missing}")
+
     def test_the_save_path_is_a_post_and_the_list_is_a_get(self) -> None:
         self.assertIn("POST", self.routes.get("/api/connections", set()))
         self.assertIn("GET", self.routes.get("/api/connections", set()))

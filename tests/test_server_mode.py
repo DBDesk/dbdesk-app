@@ -37,7 +37,10 @@ class ServerModeTest(unittest.TestCase):
     def test_nothing_still_points_at_them(self) -> None:
         offenders: list[str] = []
         for path in ROOT.rglob("*"):
-            if not path.is_file() or ".venv" in path.parts or "node_modules" in path.parts:
+            # `.git` holds commit messages that name the old files on purpose, and caches hold nothing we wrote
+            if not path.is_file() or any(part.startswith(".") for part in path.parts[:-1]):
+                continue
+            if "node_modules" in path.parts:
                 continue
             if path.suffix not in {".py", ".md", ".yml", ".yaml", ".toml", ".json", ""}:
                 continue

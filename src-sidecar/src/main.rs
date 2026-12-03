@@ -548,7 +548,8 @@ async fn mcp_authorize(State(app): State<App>, Json(body): Json<Value>) -> Api<V
 }
 
 async fn mcp_status(State(app): State<App>, Query(query): Query<TableQuery>) -> Api<Value> {
-    Ok(Json(mcp::status(&app.store.data_dir(), &query.key)))
+    let url = if query.url.trim().is_empty() { query.key.trim() } else { query.url.trim() };
+    Ok(Json(mcp::status(&app.store.data_dir(), url)))
 }
 
 async fn mcp_logout(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
@@ -576,6 +577,10 @@ async fn connection_activity(State(app): State<App>, Path(id): Path<String>) -> 
 struct TableQuery {
     #[serde(default)]
     schema: String,
+    /// The MCP status route is called with `?url=` by the window and `?key=` by older callers; both are accepted
+    /// so a rename can never leave the drawer saying "Not authorized yet" after a successful authorization.
+    #[serde(default)]
+    url: String,
     #[serde(default)]
     table: String,
     #[serde(default)]
