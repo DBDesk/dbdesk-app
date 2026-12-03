@@ -182,7 +182,40 @@ impl Store {
             connection.ssh_password = Some(self.decrypt(&connection.ssh_password_enc)?);
         }
         connection.token = self.token(&connection)?;
+        // An MCP connection keeps its OAuth token in the token store (`mcp_tokens.json`), which is what
+        // /api/mcp/authorize writes — not in the connection record. Reading only the record is why an *authorized*
+        // server used to be queried with no bearer token at all and answered `{"error":"unauthorized"}` as if
+        // nobody had ever authorized it. Resolving it here fixes every caller at once: tree, columns, rows, run,
+        // and the AI agent all receive a connection that already carries its token.
+        if connection.token.is_none() && connection.kind == "mcp" {
+            connection.token = self.oauth_token(&connection.mcp_url);
+        }
         Ok(connection)
+    }
+
+    /// A still-valid OAuth access token for an MCP server, unsealed from the token store.
+    ///
+    /// Expired tokens are deliberately *not* refreshed here: refreshing needs the network, and this runs while a
+    /// connection is being read. `/api/mcp/inspect` and `/api/mcp/authorize` refresh through
+    /// [`crate::mcp::access_token`], which is async; a stale token surfaces as a clear "press Authorize" error
+    /// rather than a silent empty one.
+    pub fn oauth_token(&self, url: &str) -> Option<String> {
+        if url.trim().is_empty() {
+            return None;
+        }
+        let path = self.data_dir().join("mcp_tokens.json");
+        let text = std::fs::read_to_string(path).ok()?;
+        let file: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let entry = file.get("servers")?.get(url)?.as_object()?;
+        let sealed = entry.get("access_enc").and_then(serde_json::Value::as_str)?;
+        if sealed.is_empty() {
+            return None;
+        }
+        let expires_at = entry.get("expires_at").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        if expires_at > 0 && expires_at <= crate::approvals::epoch() as i64 + 60 {
+            return None;
+        }
+        self.decrypt(sealed).ok().filter(|token| !token.is_empty())
     }
 
     /// A gateway token, unsealed when the store holds one.
@@ -410,3 +443,55 @@ mod tests {
         assert_eq!(public.get("name").and_then(Value::as_str), Some("X"));
     }
 }
+
+    #[test]
+    fn an_authorized_mcp_connection_carries_its_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = Store::open_at(dir.path().to_path_buf()).expect("store opens");
+        let mut connection = Connection::blank();
+        connection.id = "c1".into();
+        connection.kind = "mcp".into();
+        connection.mcp_url = "https://mcp.example/mcp".into();
+        store.save(vec![connection]).expect("saves");
+        // the vault key is what sealing needs; the app writes it at first launch
+        std::fs::create_dir_all(store.data_dir()).expect("data dir");
+        std::fs::write(store.data_dir().join("vault.key"), [7u8; 32]).expect("key");
+
+        // the shape /api/mcp/authorize writes: tokens keyed by server URL, sealed with the same vault
+        let sealed = store.seal("tok-123").expect("seals");
+        let tokens = format!(
+            "{{\"servers\":{{\"https://mcp.example/mcp\":{{\"access_enc\":{},\"expires_at\":{}}}}}}}",
+            serde_json::to_string(&sealed).unwrap(),
+            crate::approvals::epoch() as i64 + 3600
+        );
+        std::fs::create_dir_all(store.data_dir()).unwrap();
+        std::fs::write(store.data_dir().join("mcp_tokens.json"), tokens).unwrap();
+
+        let loaded = store.connection("c1").expect("loads");
+        assert_eq!(loaded.token.as_deref(), Some("tok-123"), "an authorized server must be queried with its token");
+    }
+
+    #[test]
+    fn an_expired_mcp_token_is_not_used() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = Store::open_at(dir.path().to_path_buf()).expect("store opens");
+        let mut connection = Connection::blank();
+        connection.id = "c2".into();
+        connection.kind = "mcp".into();
+        connection.mcp_url = "https://mcp.example/mcp".into();
+        store.save(vec![connection]).expect("saves");
+        std::fs::create_dir_all(store.data_dir()).expect("data dir");
+        std::fs::write(store.data_dir().join("vault.key"), [7u8; 32]).expect("key");
+
+        let sealed = store.seal("stale").expect("seals");
+        let tokens = format!(
+            "{{\"servers\":{{\"https://mcp.example/mcp\":{{\"access_enc\":{},\"expires_at\":{}}}}}}}",
+            serde_json::to_string(&sealed).unwrap(),
+            crate::approvals::epoch() as i64 - 3600
+        );
+        std::fs::create_dir_all(store.data_dir()).unwrap();
+        std::fs::write(store.data_dir().join("mcp_tokens.json"), tokens).unwrap();
+
+        let loaded = store.connection("c2").expect("loads");
+        assert_eq!(loaded.token, None, "an expired token must not be sent; the caller refreshes or asks");
+    }

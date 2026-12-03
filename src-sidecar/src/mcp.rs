@@ -352,6 +352,10 @@ pub async fn tools(url: &str, token: &str) -> Result<Vec<Value>, ApiError> {
         let status = response.status();
         let text = response.text().await.map_err(|error| internal("MCP", error))?;
         if !status.is_success() {
+            // same rule as the query path: an auth rejection names the fix, anything else keeps the server's words
+            if status.as_u16() == 401 || status.as_u16() == 403 {
+                return Err(bad_request(crate::gateway::auth_failure("MCP", status.as_u16(), !token.is_empty())));
+            }
             return Err(bad_request(format!("MCP: {}", text.chars().take(200).collect::<String>())));
         }
         let body: Value = crate::gateway::parse_envelope(&text)?;

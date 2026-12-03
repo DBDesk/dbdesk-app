@@ -220,6 +220,9 @@ pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiErr
     let status = response.status();
     let text = response.text().await.map_err(|error| internal("MCP", error))?;
     if !status.is_success() {
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(bad_request(auth_failure("MCP", status.as_u16(), gateway.token.is_some())));
+        }
         return Err(bad_request(format!("MCP: {}", first_line(&text))));
     }
     let envelope: Value = parse_envelope(&text)?;
@@ -282,6 +285,25 @@ pub fn parse_envelope(text: &str) -> Result<Value, ApiError> {
         }
     }
     Err(bad_request(format!("the gateway answered something that is not JSON: {}", first_line(text))))
+}
+
+/// What to say when a gateway server rejects the request as unauthorized.
+///
+/// The raw body used to be pasted after "MCP: " — so the banner read `MCP: {"error":"unauthorized"}`, which tells a
+/// person nothing they can act on and hides the real question: does DB Desk *have* a token, or does it need one?
+/// Those are different problems with different fixes, so they get different sentences.
+pub fn auth_failure(kind: &str, status: u16, had_token: bool) -> String {
+    if had_token {
+        format!(
+            "{kind}: this server rejected DB Desk's token ({status}). Press Authorize in the connection's settings \
+             to replace it, then try again."
+        )
+    } else {
+        format!(
+            "{kind}: this server needs authorization and DB Desk has no token for it (it answered {status}). Open \
+             the connection's settings and press Authorize, then try again."
+        )
+    }
 }
 
 fn first_line(text: &str) -> String {
@@ -358,5 +380,31 @@ mod tests {
         let envelope = parse_envelope("event: message\ndata: {\"result\":{\"ok\":true}}\n")
             .expect("parses");
         assert_eq!(envelope["result"]["ok"], json!(true));
+    }
+}
+
+#[cfg(test)]
+mod gateway_tests {
+    use super::*;
+
+    #[test]
+    fn an_unauthorized_answer_without_a_token_asks_for_authorization() {
+        let message = auth_failure("MCP", 401, false);
+        assert!(message.contains("needs authorization"), "{message}");
+        assert!(message.contains("Authorize"), "it must name the button that fixes it: {message}");
+        assert!(!message.contains("unauthorized\""), "the server's raw body is not an instruction: {message}");
+    }
+
+    #[test]
+    fn a_rejected_token_says_the_token_is_the_problem() {
+        let message = auth_failure("MCP", 403, true);
+        assert!(message.contains("rejected DB Desk's token"), "{message}");
+        assert!(message.contains("403"), "the status stays visible: {message}");
+        assert!(message.contains("Authorize"), "{message}");
+    }
+
+    #[test]
+    fn the_two_situations_do_not_read_the_same() {
+        assert_ne!(auth_failure("MCP", 401, false), auth_failure("MCP", 401, true));
     }
 }
