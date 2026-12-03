@@ -77,8 +77,22 @@ class MotionTest(unittest.TestCase):
         self.assertEqual(unused, [], f"defined in CSS but never applied: {unused}")
 
     def test_the_shell_animates_its_own_chrome_only(self) -> None:
+        """The rule is about *chrome* — the frame a person stares at all day — not about the whole file.
+
+        The window's own furniture gets one entrance and nothing else. The easter egg is not furniture: it appears
+        once, by invitation, and leaves. It is still held to the same curve-and-transform rule, which
+        `tests/test_easter_egg.py` checks, so this test counts the chrome animations and names the exception
+        rather than letting the file grow a set of decorative keyframes.
+        """
         self.assertIn("dbd-shell-in", self.css)
-        self.assertLessEqual(self.css.count("@keyframes"), 1, "the shell should have one animation, not a set")
+        horse_names = {"dbd-gallop", "dbd-horse-still"}
+        chrome = [name for name in re.findall(r"@keyframes ([a-z0-9-]+)", self.css) if name not in horse_names]
+        self.assertLessEqual(len(chrome), 1, f"the shell should have one chrome animation, not a set: {chrome}")
+        horse = [name for name in re.findall(r"@keyframes ([a-z0-9-]+)", self.css) if name in horse_names]
+        self.assertTrue(horse, "if the horse exists its keyframes must be here")
+        self.assertEqual(
+            sorted(horse), ["dbd-gallop", "dbd-horse-still"], "the moving horse and the quiet one, nothing else"
+        )
 
 
 if __name__ == "__main__":

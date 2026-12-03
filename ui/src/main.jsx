@@ -16,6 +16,7 @@ import { registerServiceWorker } from './pwa.js'
 import UpdatePill from './update-pill.jsx'
 import { preloadUpdateModules } from './updates.js'
 import { rest, onNotify } from './sdk-shim.jsx'
+import { installEasterEgg } from './easter-egg.js'
 import { hydrateUiState, uiGet, uiSet } from './ui-state.js'
 
 const ACTIVE_KEY = 'dbdesk.activeConnection'
@@ -409,6 +410,9 @@ function Shell() {
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [])
+
+  // The horse. Installed once for the life of the window; it never intercepts a keystroke.
+  useEffect(() => installEasterEgg(window), [])
 
   const setup = (draft) => {
     setSetupDraft(draft)
