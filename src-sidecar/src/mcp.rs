@@ -203,8 +203,23 @@ pub fn status(data_dir: &std::path::Path, url: &str) -> Value {
         .and_then(|entries| entries.get(url).cloned())
         .and_then(|flow| flow.lock().ok().map(|flow| flow.clone()))
         .unwrap_or_default();
+    let has_access = entry
+        .get("access_enc")
+        .and_then(Value::as_str)
+        .map(|text| !text.is_empty())
+        .unwrap_or(false);
+    let refreshable = entry
+        .get("refresh_enc")
+        .and_then(Value::as_str)
+        .map(|text| !text.is_empty())
+        .unwrap_or(false);
+    let expires_at = entry.get("expires_at").and_then(Value::as_i64).unwrap_or(0);
+    // An expired access token is only a usable authorization while a refresh token can replace it. Reporting
+    // `authorized` for a token that can never be refreshed is the green label the user saw over a 401.
+    let expired = has_access && expires_at > 0 && expires_at <= crate::approvals::epoch() as i64;
     json!({
-        "authorized": entry.get("access_enc").and_then(Value::as_str).map(|text| !text.is_empty()).unwrap_or(false),
+        "authorized": has_access && (!expired || refreshable),
+        "expired": expired,
         "expires_at": entry.get("expires_at").cloned().unwrap_or(Value::Null),
         "scope": entry.get("scope").and_then(Value::as_str).unwrap_or(""),
         // "waiting in the browser" and "that failed" are different answers, and the window shows both
@@ -267,7 +282,7 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
         return store.decrypt(sealed).map_err(|error| internal("MCP vault", error));
     }
     let Some(refresh_enc) = entry.get("refresh_enc").and_then(Value::as_str) else {
-        return Ok(String::new());
+        return Err(expired_authorization());
     };
     let refresh = store.decrypt(refresh_enc).map_err(|error| internal("MCP vault", error))?;
     let token_endpoint = entry.get("token_endpoint").and_then(Value::as_str).unwrap_or("");
@@ -282,13 +297,38 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
             ("resource", resource),
         ])
         .send()
-        .await;
-    let Ok(response) = response else {
-        return Ok(String::new());
-    };
+        .await
+        .map_err(|error| internal("MCP token refresh", error))?;
+    let status = response.status();
     let payload: Value = response.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let code = payload.get("error").and_then(Value::as_str).unwrap_or("");
+        let description = payload.get("error_description").and_then(Value::as_str).unwrap_or("");
+        // A refresh the server will never honour again is a dead authorization. Forgetting it is what makes the
+        // drawer say "Not authorized yet" instead of leaving a green "Authorized" over a session that can no
+        // longer produce a token. Transient failures keep the entry: the next attempt may succeed.
+        if matches!(code, "invalid_grant" | "invalid_token" | "unauthorized_client") {
+            tokens.servers.remove(url);
+            save_tokens(data_dir, &tokens)?;
+            return Err(expired_authorization());
+        }
+        let detail = if description.is_empty() {
+            code.to_string()
+        } else if code.is_empty() {
+            description.to_string()
+        } else {
+            format!("{code}: {description}")
+        };
+        return Err(internal(
+            "MCP token refresh",
+            format!(
+                "the server answered {status}{}",
+                if detail.is_empty() { String::new() } else { format!(" ({detail})") }
+            ),
+        ));
+    }
     let Some(fresh) = payload.get("access_token").and_then(Value::as_str) else {
-        return Ok(String::new());
+        return Err(internal("MCP token refresh", "the server returned no access_token"));
     };
     let mut updated = entry.clone();
     updated.insert("access_enc".into(), json!(store.seal(fresh).map_err(|error| internal("MCP vault", error))?));
@@ -300,6 +340,14 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
     tokens.servers.insert(url.to_string(), Value::Object(updated));
     save_tokens(data_dir, &tokens)?;
     Ok(fresh.to_string())
+}
+
+/// The one sentence for "there is a saved authorization, but it can no longer produce a token".
+fn expired_authorization() -> ApiError {
+    bad_request(
+        "MCP: the saved authorization has expired and could not be refreshed. Open the connection's settings and \
+         press Authorize, then try again.",
+    )
 }
 
 // --------------------------------------------------------------------------- tools
@@ -929,5 +977,134 @@ mod tests {
         let answer = status(dir.path(), "https://mcp.example/mcp");
         assert_eq!(answer["authorized"], json!(false));
         assert_eq!(answer["scope"], json!(""));
+    }
+
+    #[test]
+    fn an_expired_token_without_a_refresh_token_is_not_called_authorized() {
+        let dir = tempfile::tempdir().expect("temp");
+        let url = "https://mcp.example/mcp";
+        let expired = crate::approvals::epoch() as i64 - 3600;
+        std::fs::write(
+            dir.path().join("mcp_tokens.json"),
+            serde_json::to_string(&json!({
+                "servers": { url: { "access_enc": "sealed", "expires_at": expired } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let answer = status(dir.path(), url);
+        assert_eq!(answer["authorized"], json!(false), "a dead token is not an authorization: {answer}");
+        assert_eq!(answer["expired"], json!(true));
+    }
+
+    #[test]
+    fn an_expired_token_with_a_refresh_token_stays_authorized() {
+        let dir = tempfile::tempdir().expect("temp");
+        let url = "https://mcp.example/mcp";
+        let expired = crate::approvals::epoch() as i64 - 3600;
+        std::fs::write(
+            dir.path().join("mcp_tokens.json"),
+            serde_json::to_string(&json!({
+                "servers": { url: { "access_enc": "sealed", "refresh_enc": "sealed", "expires_at": expired } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let answer = status(dir.path(), url);
+        assert_eq!(answer["authorized"], json!(true), "a refresh token can replace it: {answer}");
+        assert_eq!(answer["expired"], json!(true));
+    }
+
+    fn store_with_tokens(expired: bool, refresh: Option<&str>) -> (tempfile::TempDir, Store, std::path::PathBuf, String) {
+        let dir = tempfile::tempdir().expect("temp");
+        let store = Store::open_at(dir.path().to_path_buf()).expect("store");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::write(data.join("vault.key"), [7u8; 32]).expect("key");
+        let url = "https://mcp.example/mcp".to_string();
+        let mut entry = json!({
+            "access_enc": store.seal("stale").unwrap(),
+            "expires_at": if expired {
+                crate::approvals::epoch() as i64 - 3600
+            } else {
+                crate::approvals::epoch() as i64 + 3600
+            },
+            "client_id": "dbdesk-test",
+            "resource": url,
+        });
+        if let Some(refresh) = refresh {
+            entry["refresh_enc"] = json!(store.seal(refresh).unwrap());
+        }
+        std::fs::write(
+            data.join("mcp_tokens.json"),
+            serde_json::to_string(&json!({ "servers": { url.clone(): entry } })).unwrap(),
+        )
+        .unwrap();
+        (dir, store, data, url)
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_that_cannot_be_refreshed_asks_for_authorization() {
+        let (_dir, store, data, url) = store_with_tokens(true, None);
+        let error = access_token(&store, &data, &url).await.expect_err("no token can be produced");
+        assert!(error.1.contains("expired"), "{}", error.1);
+        assert!(error.1.contains("Authorize"), "it must name the button that fixes it: {}", error.1);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_the_server_refuses_forgets_the_dead_authorization() {
+        use axum::routing::post;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let app = axum::Router::new().route(
+            "/token",
+            post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(json!({ "error": "invalid_grant", "error_description": "refresh token reuse detected" })),
+                )
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let (_dir, store, data, url) = store_with_tokens(true, Some("dead-refresh"));
+        let mut tokens: Value = serde_json::from_str(&std::fs::read_to_string(data.join("mcp_tokens.json")).unwrap()).unwrap();
+        tokens["servers"][&url]["token_endpoint"] = json!(format!("http://127.0.0.1:{port}/token"));
+        std::fs::write(data.join("mcp_tokens.json"), serde_json::to_string(&tokens).unwrap()).unwrap();
+
+        let error = access_token(&store, &data, &url).await.expect_err("refresh is refused");
+        assert!(error.1.contains("expired"), "{}", error.1);
+        assert!(load_tokens(&data).servers.get(&url).is_none(), "a refused refresh is not a saved authorization");
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_is_refreshed_and_the_new_one_is_saved() {
+        use axum::routing::post;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let app = axum::Router::new().route(
+            "/token",
+            post(|| async {
+                axum::Json(json!({ "access_token": "fresh", "refresh_token": "rotated", "expires_in": 3600 }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let (_dir, store, data, url) = store_with_tokens(true, Some("old-refresh"));
+        let mut tokens: Value = serde_json::from_str(&std::fs::read_to_string(data.join("mcp_tokens.json")).unwrap()).unwrap();
+        tokens["servers"][&url]["token_endpoint"] = json!(format!("http://127.0.0.1:{port}/token"));
+        std::fs::write(data.join("mcp_tokens.json"), serde_json::to_string(&tokens).unwrap()).unwrap();
+
+        assert_eq!(access_token(&store, &data, &url).await.expect("refreshed"), "fresh");
+        let saved = load_tokens(&data);
+        let entry = saved.servers.get(&url).expect("still saved");
+        assert!(
+            entry["expires_at"].as_i64().unwrap_or(0) > crate::approvals::epoch() as i64,
+            "the new lifetime must replace the stale one"
+        );
+        let sealed = entry["access_enc"].as_str().expect("sealed");
+        assert_eq!(store.decrypt(sealed).expect("unseals"), "fresh");
     }
 }

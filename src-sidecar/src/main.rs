@@ -549,6 +549,11 @@ async fn mcp_authorize(State(app): State<App>, Json(body): Json<Value>) -> Api<V
 
 async fn mcp_status(State(app): State<App>, Query(query): Query<TableQuery>) -> Api<Value> {
     let url = if query.url.trim().is_empty() { query.key.trim() } else { query.url.trim() };
+    // An expired access token can usually be replaced by its refresh token; try that before reporting, so the
+    // drawer never keeps a green "Authorized" over a session the server has already refused to refresh.
+    if !url.is_empty() {
+        let _ = mcp::access_token(&app.store, &app.store.data_dir(), url).await;
+    }
     Ok(Json(mcp::status(&app.store.data_dir(), url)))
 }
 
@@ -1136,6 +1141,17 @@ async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Ap
 /// The connection as it should be reached right now: through the forward when one is open.
 async fn connectable(app: &App, id: &str) -> Result<Connection, ApiError> {
     let mut connection = app.store.connection(id).map_err(internal)?;
+    // An MCP access token expires (usually after an hour), and `Store::connection` is synchronous, so it only
+    // hands back a still-valid one. Resolving it here — on the request path, where awaiting is allowed — is what
+    // makes "Authorize once — tokens refresh automatically" true. Without this the expired token was dropped,
+    // the request went out unauthenticated, and a 401 was reported as "DB Desk has no token" while the drawer
+    // still said Authorized.
+    if connection.token.is_none() && connection.kind == "mcp" && !connection.mcp_url.trim().is_empty() {
+        let fresh = mcp::access_token(&app.store, &app.store.data_dir(), &connection.mcp_url).await?;
+        if !fresh.is_empty() {
+            connection.token = Some(fresh);
+        }
+    }
     if let Some(port) = app.tunnels.lock().await.get(id).copied() {
         connection.host = "127.0.0.1".to_string();
         connection.port = i64::from(port);
