@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From TablePlus — DB Desk docs</title>
+<meta name="description" content="Bring the connections TablePlus already knows across in one step.">
+<link rel="canonical" href="https://dbdesk.app/docs/tableplus.html">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://dbdesk.app/docs/tableplus.html">
+<meta property="og:site_name" content="DB Desk">
+<meta property="og:title" content="From TablePlus — DB Desk docs">
+<meta property="og:description" content="Bring the connections TablePlus already knows across in one step.">
+<meta property="og:image" content="https://dbdesk.app/assets/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/favicon.svg">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="stylesheet" href="/assets/styles.css">
+<script src="/assets/site.js" defer></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"DB Desk","item":"https://dbdesk.app/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://dbdesk.app/docs/"},{"@type":"ListItem","position":3,"name":"From TablePlus","item":"https://dbdesk.app/docs/tableplus.html"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"From TablePlus","description":"Bring the connections TablePlus already knows across in one step.","url":"https://dbdesk.app/docs/tableplus.html","isPartOf":{"@type":"WebSite","name":"DB Desk","url":"https://dbdesk.app/"},"publisher":{"@type":"Organization","name":"DB Desk"}}</script>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <defs>
+    <symbol id="i-mark" viewBox="0 0 24 24">
+      <rect x="1" y="1" width="22" height="22" rx="6" fill="currentColor" opacity=".12"/>
+      <ellipse cx="12" cy="7.4" rx="5.1" ry="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M6.9 7.4v9.2c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2V7.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M6.9 12c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    </symbol>
+    <symbol id="i-github" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2.2a9.8 9.8 0 0 0-3.1 19.1c.5.1.7-.2.7-.5v-1.9c-2.7.6-3.3-1.2-3.3-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.3-1.1.6-1.4-2.2-.3-4.5-1.1-4.5-4.9 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.3 9.3 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.8-2.3 4.6-4.5 4.9.4.3.7 1 .7 2v2.9c0 .3.2.6.7.5A9.8 9.8 0 0 0 12 2.2Z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/">
+      <svg style="color:var(--primary)"><use href="#i-mark"/></svg>
+      DB Desk
+    </a>
+    <nav class="nav-links">
+      <a href="/#features">Features</a>
+      <a href="/#databases">Databases</a>
+      <a href="/#ai">AI</a>
+      <a href="/#mcp">MCP</a>
+      <a href="/security/">Security</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/#download">Download</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="btn btn-ghost" href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">
+        <svg><use href="#i-github"/></svg> GitHub
+      </a>
+      <a class="btn btn-primary" href="https://github.com/wzul/dbdesk-app/releases/latest">Download</a>
+    </div>
+    <details class="nav-mobile">
+      <summary aria-label="Menu" role="button"><svg class="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></summary>
+      <div class="nav-mobile-panel">
+        <a class="nav-mobile-cta" href="/#download">Download</a>
+        <a href="/#features">Features</a>
+        <a href="/#databases">Databases</a>
+        <a href="/#ai">AI</a>
+        <a href="/#mcp">MCP</a>
+        <a href="/security/">Security</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
+      </div>
+    </details>
+  </div>
+</header>
+
+<main class="docs">
+  <div class="wrap docs-grid">
+    <nav class="docs-nav" aria-label="Documentation">
+      <a class="docs-nav-item" href="/docs/">Overview</a>
+      <a class="docs-nav-item" href="/docs/getting-started.html">Getting started</a><a class="docs-nav-item is-active" href="/docs/tableplus.html">From TablePlus</a><a class="docs-nav-item" href="/docs/features.html">Features</a><a class="docs-nav-item" href="/docs/cli.html">Command line</a><a class="docs-nav-item" href="/docs/mcp.html">MCP server</a><a class="docs-nav-item" href="/docs/security.html">Security</a><a class="docs-nav-item" href="/docs/development.html">Development</a><a class="docs-nav-item" href="/docs/signing.html">Signing</a><a class="docs-nav-item" href="/docs/troubleshooting.html">Troubleshooting</a>
+    </nav>
+    <article class="docs-body prose">
+      <h1>From TablePlus</h1>
+<p>DB Desk can read the connection list that TablePlus already keeps on your Mac. You pick the ones you want,
+and DB Desk copies the host, port, database, user, group, SSH details and — if you allow it — the saved
+password.</p>
+<p>The import button only appears in the <strong>standalone macOS app</strong>. The Hermes plugin runs inside another
+product and cannot see TablePlus's app data.</p>
+<h2 id="before-you-start">Before you start</h2>
+<ul>
+<li><strong>TablePlus installed on the same Mac.</strong> Open it once so it has written
+  <code>~/Library/Application Support/com.tinyapp.TablePlus/Data/Connections.plist</code>.</li>
+<li><strong>DB Desk 0.17.4 or newer.</strong></li>
+</ul>
+<h2 id="import-your-connections">Import your connections</h2>
+<ol>
+<li>In DB Desk, click <strong>+</strong> (or <strong>New connection</strong>) to open the connection drawer.</li>
+<li>Under the title, click <strong>Import from TablePlus…</strong></li>
+<li>DB Desk lists every TablePlus connection it can translate:
+   - the <strong>name</strong>, <strong>driver</strong>, <strong>host:port/database</strong> and <strong>TablePlus group</strong>;
+   - a <strong>production</strong> badge when TablePlus marks the connection as production;
+   - a short note when something needs attention.</li>
+<li>Untick anything you do not want. <strong>Select none / Select all</strong> and the filter box help with long lists.</li>
+<li>Leave <strong>Also import saved passwords</strong> ticked if you want the passwords copied.
+   macOS will show a permission sheet <strong>once per saved password</strong>. Enter your login password and choose
+   <strong>Always Allow</strong> if you do not want to be asked again for that item.</li>
+<li>Click <strong>Import selected</strong>.</li>
+<li>Review the result: how many were imported, how many passwords were copied, and why anything was skipped.
+   Click <strong>Done</strong>, then open each new connection and press <strong>Test</strong> once.</li>
+</ol>
+<p>Importing is <strong>idempotent by name</strong>: a connection whose name already exists in DB Desk is skipped, not
+duplicated. If you import again after adding a connection manually, the manual one wins.</p>
+<h2 id="what-is-copied">What is copied</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>TablePlus</th>
+<th>DB Desk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Connection name</td>
+<td>Name</td>
+</tr>
+<tr>
+<td>Driver (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, …)</td>
+<td>Type</td>
+</tr>
+<tr>
+<td>Database host + port</td>
+<td>Host + port</td>
+</tr>
+<tr>
+<td>Database name</td>
+<td>Database</td>
+</tr>
+<tr>
+<td>Database user</td>
+<td>User</td>
+</tr>
+<tr>
+<td>Group</td>
+<td>Group</td>
+</tr>
+<tr>
+<td>Production environment</td>
+<td>Production connection flag</td>
+</tr>
+<tr>
+<td><code>isOverSSH</code> connections</td>
+<td>SSH host, port and user</td>
+</tr>
+<tr>
+<td>Saved database password</td>
+<td>Password (opt-in)</td>
+</tr>
+<tr>
+<td>Saved SSH password</td>
+<td>SSH password (opt-in)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Anything TablePlus stores that DB Desk does not speak is reported as <strong>skipped</strong> with the reason.</p>
+<h2 id="connections-that-need-attention">Connections that need attention</h2>
+<ul>
+<li><strong>Local tunnels.</strong> TablePlus entries whose host is <code>127.0.0.1</code> and whose real server is a bastion are
+  usually manual <code>ssh -L</code> tunnels. DB Desk copies them as direct <code>127.0.0.1:port</code> connections; the tunnel
+  must already be running. Start it the same way you did for TablePlus.</li>
+<li><strong>SSH private keys.</strong> DB Desk's built-in tunnel currently asks for a password. A TablePlus connection
+  that uses a private key is imported with its SSH fields, but you may need to switch to a password tunnel
+  or a <strong>custom tunnel command</strong> in the connection form.</li>
+<li><strong>ClickHouse native ports.</strong> TablePlus talks to ClickHouse on its native port (usually <code>9001</code>); DB Desk
+  talks to the HTTP interface (<code>8123</code>, or <code>8443</code> with TLS). Connections on a native port are listed but
+  cannot be imported as-is. Point the tunnel at <code>8123</code> first, then import or edit the port.</li>
+<li><strong>Unsupported drivers.</strong> If DB Desk does not have an engine for the driver, the row is dimmed and the
+  note names the driver. It is never imported as a wrong type.</li>
+</ul>
+<h2 id="if-the-import-button-is-missing">If the import button is missing</h2>
+<ul>
+<li>You are in <strong>Edit connection</strong> — the importer is only on <strong>New connection</strong>.</li>
+<li>You are running the Hermes plugin rather than the standalone app.</li>
+<li>Your DB Desk is older than 0.17.4. Update from the picker or GitHub Releases.</li>
+</ul>
+<h2 id="if-tableplus-is-not-found">If TablePlus is not found</h2>
+<p>The dialog shows the path it looked for:</p>
+<pre><code>~/Library/Application Support/com.tinyapp.TablePlus/Data/Connections.plist
+</code></pre>
+<p>Check that TablePlus is installed for <strong>this macOS user</strong> and has been opened at least once. If you keep
+TablePlus data somewhere else, import manually for now.</p>
+<h2 id="manual-fallback">Manual fallback</h2>
+<p>On Linux, Windows, or an older DB Desk, add each connection by hand:</p>
+<ol>
+<li>In TablePlus, right-click the connection → <strong>Edit Connection</strong>, and note the host, port, database and
+   user. Reveal the password with the eye icon, or open <strong>Keychain Access</strong> → search <code>TablePlus</code> → the item
+   whose account ends in <code>_database</code> → <strong>Show password</strong>.</li>
+<li>In DB Desk, create the connection with the same fields and group.</li>
+<li>Copy the SSH tab details if the connection uses a bastion.</li>
+<li>Save, then <strong>Test</strong>.</li>
+</ol>
+      <p class="docs-edit"><a href="https://github.com/wzul/dbdesk-app/blob/main/docs/tableplus.md" target="_blank" rel="noopener">Edit this page on GitHub</a></p>
+    </article>
+    <aside class="docs-toc"><p class="docs-toc-title">On this page</p><a class="docs-toc-l2" href="#before-you-start">Before you start</a><a class="docs-toc-l2" href="#import-your-connections">Import your connections</a><a class="docs-toc-l2" href="#what-is-copied">What is copied</a><a class="docs-toc-l2" href="#connections-that-need-attention">Connections that need attention</a><a class="docs-toc-l2" href="#if-the-import-button-is-missing">If the import button is missing</a><a class="docs-toc-l2" href="#if-tableplus-is-not-found">If TablePlus is not found</a><a class="docs-toc-l2" href="#manual-fallback">Manual fallback</a></aside>
+  </div>
+</main>
+<footer>
+  <div class="wrap foot">
+    <div class="foot-brand">
+      <svg style="color:var(--primary)"><use href="#i-mark"/></svg>
+      <span>DB Desk · dbdesk.app — a native database browser for macOS, Windows and Linux</span>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="https://github.com/wzul/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="/security/">Security</a>
+      <a href="https://github.com/wzul/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
+    </div>
+    <div>© <span id="year">2026</span> DB Desk</div>
+  </div>
+</footer>
+
+</body>
+</html>

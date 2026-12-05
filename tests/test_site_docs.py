@@ -172,6 +172,25 @@ class DocsSiteTest(unittest.TestCase):
         self.assertNotIn("local Python sidecar", site)
         self.assertIn("single Rust engine", site)
 
+    def test_every_docs_page_is_part_of_the_site(self) -> None:
+        """A new `docs/*.md` that nobody adds to `PAGES` exists in the repository and nowhere a person looks.
+
+        That is exactly what happened to `tableplus.md`: the feature shipped, the markdown shipped, and the site
+        never grew the page. This checks the *list*, not the HTML, so the failure names the missing slug.
+        """
+        source = (ROOT / "website" / "tools" / "build-docs.py").read_text(encoding="utf-8")
+        listed = set(re.findall(r'\("([a-z0-9-]+)",\s*"([a-z0-9-]+\.md)"', source))
+        slugs = {slug for slug, _ in listed}
+        files = {filename for _, filename in listed}
+
+        on_disk = {path.name for path in (ROOT / "docs").glob("*.md") if path.name not in {"README.md"}}
+        missing = sorted(on_disk - files)
+        self.assertEqual(missing, [], f"these docs pages are not in the site's PAGES list: {missing}")
+
+        generated = (ROOT / "website" / "docs")
+        for slug in sorted(slugs):
+            self.assertTrue((generated / f"{slug}.html").exists(), f"docs/{slug}.html was never generated")
+
     def test_generated_tree_is_committed_current(self):
         # The deploy runs the builder, so a stale copy in the repository is not fatal —
         # but it means the reviewed diff is not what ships. Compare the two.

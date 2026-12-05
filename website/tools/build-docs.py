@@ -47,6 +47,8 @@ REPO_BLOB = "https://github.com/wzul/dbdesk-app/blob/main"
 PAGES = [
     ("getting-started", "getting-started.md", "Install DB Desk and connect a database.",
      "Getting started"),
+    ("tableplus", "tableplus.md", "Bring the connections TablePlus already knows across in one step.",
+     "From TablePlus"),
     ("features", "features.md", "Everything in the app, screen by screen.", "Features"),
     ("cli", "cli.md", "Query the same connections from a shell, cron or a script.", "Command line"),
     ("mcp", "mcp.md", "Expose your databases to local agents over MCP.", "MCP server"),

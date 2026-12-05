@@ -8,6 +8,7 @@ Read-only by default; writes need an explicit toggle, and production connections
 
 ## Docs
 - [Getting started](https://dbdesk.app/docs/getting-started.html): Install DB Desk and connect a database.
+- [From TablePlus](https://dbdesk.app/docs/tableplus.html): Bring the connections TablePlus already knows across in one step.
 - [Features](https://dbdesk.app/docs/features.html): Everything in the app, screen by screen.
 - [Command line](https://dbdesk.app/docs/cli.html): Query the same connections from a shell, cron or a script.
 - [MCP server](https://dbdesk.app/docs/mcp.html): Expose your databases to local agents over MCP.
