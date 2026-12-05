@@ -115,6 +115,142 @@ fn flag(body: &Map<String, Value>, existing: Option<&Connection>, key: &str) -> 
     }
 }
 
+/// The connection a save or a test would use: the saved one (when there is one) with the draft's fields laid
+/// over it. Keeping this separate is what makes **Test** test the form as it is on screen, not the version
+/// that was last saved.
+pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Result<Connection, ApiError> {
+    let id = body.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let id = if id.is_empty() { crate::state::fresh_id("c") } else { id };
+
+    let kind = {
+        let wanted = pick(body, existing, "kind");
+        if wanted.is_empty() { "postgres".to_string() } else { wanted }
+    };
+    if !engine::supported().contains(&kind.as_str()) {
+        return Err(bad_request(format!("unknown database type '{kind}'")));
+    }
+
+    let name = {
+        let given = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if !given.is_empty() {
+            given
+        } else if let Some(connection) = existing.filter(|c| !c.name.is_empty()) {
+            connection.name.clone()
+        } else {
+            let dbname = pick(body, existing, "dbname");
+            if dbname.is_empty() { "Database".to_string() } else { dbname }
+        }
+    };
+
+    let is_file = FILE_KINDS.contains(&kind.as_str());
+    let is_url = URL_KINDS.contains(&kind.as_str());
+    let host = if is_file || is_url { String::new() } else { pick(body, existing, "host") };
+    let host = if host.is_empty() && !is_file && !is_url { "127.0.0.1".to_string() } else { host };
+    let port = if is_file || is_url {
+        0
+    } else {
+        body.get("port")
+            .and_then(Value::as_i64)
+            .or_else(|| existing.map(|connection| connection.port).filter(|port| *port > 0))
+            .unwrap_or_else(|| default_port(&kind))
+    };
+
+    let dbname = pick(body, existing, "dbname");
+    let dbname = if is_file { expand_home(&dbname) } else { dbname };
+    if dbname.is_empty() && !is_url && kind != "mcp" {
+        return Err(bad_request("database name is required"));
+    }
+    let mut user = pick(body, existing, "user");
+    if user.is_empty() {
+        user = default_user(&kind).to_string();
+    }
+
+    // the password is only ever carried in the clear; the store seals it on the way out
+    let password = match body.get("password") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => existing.and_then(|connection| connection.password.clone()),
+    };
+    let ssh_password = match body.get("ssh_password") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => existing.and_then(|connection| connection.ssh_password.clone()),
+    };
+
+    let mut connection = existing.cloned().unwrap_or_else(Connection::blank);
+    connection.id = id.clone();
+    connection.name = name;
+    connection.kind = kind.clone();
+    connection.host = host;
+    connection.port = port;
+    connection.dbname = dbname;
+    connection.user = user;
+    connection.password = password;
+    connection.password_enc = existing.map(|c| c.password_enc.clone()).unwrap_or_default();
+    connection.ssh_password = ssh_password;
+    connection.ssh_password_enc = existing.map(|c| c.ssh_password_enc.clone()).unwrap_or_default();
+    connection.readonly = flag(body, existing, "readonly");
+    connection.production = flag(body, existing, "production");
+    connection.group = pick(body, existing, "group");
+    connection.sslmode = {
+        let mode = pick(body, existing, "sslmode");
+        if mode.is_empty() { "prefer".to_string() } else { mode }
+    };
+    connection.mcp_url = pick(body, existing, "mcp_url");
+    connection.mcp_tool = {
+        let tool = pick(body, existing, "mcp_tool");
+        if tool.is_empty() { "query".to_string() } else { tool }
+    };
+    connection.mcp_sql_arg = {
+        let arg = pick(body, existing, "mcp_sql_arg");
+        if arg.is_empty() { "sql".to_string() } else { arg }
+    };
+    connection.mcp_extra_args = pick(body, existing, "mcp_extra_args");
+    connection.mcp_dialect = {
+        let dialect = pick(body, existing, "mcp_dialect");
+        if dialect.is_empty() { "postgres".to_string() } else { dialect.to_ascii_lowercase() }
+    };
+    connection.http_url = pick(body, existing, "http_url");
+    connection.http_dialect = pick(body, existing, "http_dialect");
+    connection.ch_path = {
+        let path = pick(body, existing, "ch_path");
+        if path.is_empty() {
+            "/".to_string()
+        } else if path.starts_with('/') {
+            path
+        } else {
+            format!("/{path}")
+        }
+    };
+    // A blank box means "keep the saved set"; typing replaces it; the clear checkbox removes it.
+    let headers = match body.get("ch_headers") {
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
+        _ => existing.and_then(|connection| connection.ch_headers.clone()),
+    };
+    connection.ch_headers = if flag(body, existing, "ch_headers_clear") {
+        Some(String::new())
+    } else {
+        headers
+    };
+    if let Some(headers) = connection.ch_headers.as_deref() {
+        connection.ch_header_names = crate::store::header_names(headers);
+    }
+    connection.ssh_host = pick(body, existing, "ssh_host");
+    connection.ssh_user = pick(body, existing, "ssh_user");
+    connection.ssh_port = body
+        .get("ssh_port")
+        .and_then(Value::as_u64)
+        .map(|port| port.min(u16::MAX as u64) as u16)
+        .or_else(|| existing.map(|c| c.ssh_port))
+        .unwrap_or(0);
+
+    if kind == "mcp" && connection.mcp_url.is_empty() {
+        return Err(bad_request("MCP needs the server URL"));
+    }
+    if kind == "http" && connection.http_url.is_empty() {
+        return Err(bad_request("an HTTP gateway needs its URL"));
+    }
+    Ok(connection)
+}
+
 /// Save (create or update). Returns the stored connection, sealed, as the UI should see it.
 pub fn save(store: &mut Store, body: &Map<String, Value>) -> Result<Value, ApiError> {
     let existing_list = store.all();
@@ -127,113 +263,7 @@ pub fn save(store: &mut Store, body: &Map<String, Value>) -> Result<Value, ApiEr
     if !requested_id.is_empty() && existing.is_none() {
         return Err(bad_request(format!("no connection with id {requested_id}")));
     }
-    let id = if requested_id.is_empty() { crate::state::fresh_id("c") } else { requested_id };
-
-    let kind = {
-        let wanted = pick(body, existing.as_ref(), "kind");
-        if wanted.is_empty() { "postgres".to_string() } else { wanted }
-    };
-    if !engine::supported().contains(&kind.as_str()) {
-        return Err(bad_request(format!("unknown database type '{kind}'")));
-    }
-
-    let name = {
-        let given = body.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        if !given.is_empty() {
-            given
-        } else if let Some(connection) = existing.as_ref().filter(|c| !c.name.is_empty()) {
-            connection.name.clone()
-        } else {
-            let dbname = pick(body, existing.as_ref(), "dbname");
-            if dbname.is_empty() { "Database".to_string() } else { dbname }
-        }
-    };
-
-    let is_file = FILE_KINDS.contains(&kind.as_str());
-    let is_url = URL_KINDS.contains(&kind.as_str());
-    let host = if is_file || is_url { String::new() } else { pick(body, existing.as_ref(), "host") };
-    let host = if host.is_empty() && !is_file && !is_url { "127.0.0.1".to_string() } else { host };
-    let port = if is_file || is_url {
-        0
-    } else {
-        body.get("port")
-            .and_then(Value::as_i64)
-            .or_else(|| existing.as_ref().map(|connection| connection.port).filter(|port| *port > 0))
-            .unwrap_or_else(|| default_port(&kind))
-    };
-
-    let dbname = pick(body, existing.as_ref(), "dbname");
-    let dbname = if is_file { expand_home(&dbname) } else { dbname };
-    if dbname.is_empty() && !is_url && kind != "mcp" {
-        return Err(bad_request("database name is required"));
-    }
-    let mut user = pick(body, existing.as_ref(), "user");
-    if user.is_empty() {
-        user = default_user(&kind).to_string();
-    }
-
-    // the password is only ever carried in the clear; the store seals it on the way out
-    let password = match body.get("password") {
-        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
-        _ => existing.as_ref().and_then(|connection| connection.password.clone()),
-    };
-    let ssh_password = match body.get("ssh_password") {
-        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
-        _ => existing.as_ref().and_then(|connection| connection.ssh_password.clone()),
-    };
-
-    let mut connection = existing.clone().unwrap_or_else(Connection::blank);
-    connection.id = id.clone();
-    connection.name = name;
-    connection.kind = kind.clone();
-    connection.host = host;
-    connection.port = port;
-    connection.dbname = dbname;
-    connection.user = user;
-    connection.password = password;
-    connection.password_enc = existing.as_ref().map(|c| c.password_enc.clone()).unwrap_or_default();
-    connection.ssh_password = ssh_password;
-    connection.ssh_password_enc = existing.as_ref().map(|c| c.ssh_password_enc.clone()).unwrap_or_default();
-    connection.readonly = flag(body, existing.as_ref(), "readonly");
-    connection.production = flag(body, existing.as_ref(), "production");
-    connection.group = pick(body, existing.as_ref(), "group");
-    connection.sslmode = {
-        let mode = pick(body, existing.as_ref(), "sslmode");
-        if mode.is_empty() { "prefer".to_string() } else { mode }
-    };
-    connection.mcp_url = pick(body, existing.as_ref(), "mcp_url");
-    connection.mcp_tool = {
-        let tool = pick(body, existing.as_ref(), "mcp_tool");
-        if tool.is_empty() { "query".to_string() } else { tool }
-    };
-    connection.mcp_sql_arg = {
-        let arg = pick(body, existing.as_ref(), "mcp_sql_arg");
-        if arg.is_empty() { "sql".to_string() } else { arg }
-    };
-    connection.mcp_extra_args = pick(body, existing.as_ref(), "mcp_extra_args");
-    connection.mcp_dialect = {
-        let dialect = pick(body, existing.as_ref(), "mcp_dialect");
-        if dialect.is_empty() { "postgres".to_string() } else { dialect.to_ascii_lowercase() }
-    };
-    connection.http_url = pick(body, existing.as_ref(), "http_url");
-    connection.http_dialect = pick(body, existing.as_ref(), "http_dialect");
-    connection.ssh_host = pick(body, existing.as_ref(), "ssh_host");
-    connection.ssh_user = pick(body, existing.as_ref(), "ssh_user");
-    connection.ssh_port = body
-        .get("ssh_port")
-        .and_then(Value::as_u64)
-        .map(|port| port.min(u16::MAX as u64) as u16)
-        .or_else(|| existing.as_ref().map(|c| c.ssh_port))
-        .unwrap_or(0);
-    connection.token = None;
-
-    if kind == "mcp" && connection.mcp_url.is_empty() {
-        return Err(bad_request("MCP needs the server URL"));
-    }
-    if kind == "http" && connection.http_url.is_empty() {
-        return Err(bad_request("an HTTP gateway needs its URL"));
-    }
-
+    let connection = prepare(existing.as_ref(), body)?;
     let mut list = existing_list
         .into_iter()
         .filter(|entry| entry.id != connection.id)
@@ -258,6 +288,9 @@ pub fn public(connection: &Connection) -> Value {
         "readonly": connection.readonly,
         "production": connection.production,
         "sslmode": connection.sslmode,
+        "ch_path": connection.ch_path,
+        "ch_headers_set": !connection.ch_headers_enc.is_empty(),
+        "ch_header_names": connection.ch_header_names,
         "mcp_url": connection.mcp_url,
         "mcp_tool": connection.mcp_tool,
         "mcp_sql_arg": connection.mcp_sql_arg,
@@ -284,14 +317,28 @@ pub fn delete(store: &mut Store, id: &str) -> Result<(), ApiError> {
 /// Reach the engine once and say what came back. The message is the engine's own, not a rewritten one.
 pub async fn test(connection: &Connection) -> Result<Value, ApiError> {
     let started = std::time::Instant::now();
-    match engine::run(connection, &connection.dbname, probe_sql(&connection.kind), 1).await {
-        Ok(page) => Ok(json!({
-            "ok": true,
-            "detail": page.rows.first().and_then(|row| row.first()).cloned().unwrap_or(Value::Null),
-            "duration_ms": started.elapsed().as_millis() as u64,
-        })),
-        Err(error) => Ok(json!({ "ok": false, "detail": error.1 })),
-    }
+    let probe = if connection.kind == "mcp" { "SELECT 1 AS ok" } else { probe_sql(&connection.kind) };
+    let page = engine::run(connection, &connection.dbname, probe, 1).await?;
+    let detail = page.rows.first().and_then(|row| row.first()).cloned().unwrap_or(Value::Null);
+    let server = if connection.kind == "mcp" {
+        json!({
+            "version": format!("MCP · {} · {}", connection.mcp_url, connection.mcp_tool),
+            "database": connection.dbname,
+            "user": if connection.user.is_empty() { "mcp" } else { &connection.user },
+            "probe": json!(page.rows.first().cloned().unwrap_or_default()),
+        })
+    } else {
+        json!({
+            "version": detail,
+            "database": connection.dbname,
+            "user": connection.user,
+        })
+    };
+    Ok(json!({
+        "ok": true,
+        "server": server,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    }))
 }
 
 fn probe_sql(kind: &str) -> &'static str {
@@ -407,5 +454,44 @@ mod tests {
     fn deleting_a_connection_that_is_not_there_says_so() {
         let (_dir, mut store) = store();
         assert!(delete(&mut store, "nope").is_err());
+    }
+
+    #[test]
+    fn test_sees_the_draft_and_keep_blank_clickhouse_headers() {
+        let mut saved = Connection::blank();
+        saved.id = "c1".into();
+        saved.kind = "mcp".into();
+        saved.mcp_url = "https://mcp.example/mcp".into();
+        saved.mcp_tool = "portal_query".into();
+        saved.ch_headers = Some("CF-Access-Client-Id: old".into());
+        saved.ch_headers_enc = "sealed".into();
+
+        let draft = json!({
+            "id": "c1",
+            "mcp_tool": "blogdb_query",
+            "mcp_extra_args": "{\"database\":\"blogdb\"}"
+        });
+        let prepared = prepare(Some(&saved), draft.as_object().expect("object")).expect("prepared");
+        assert_eq!(prepared.mcp_tool, "blogdb_query", "Test must use the tool on screen");
+        assert_eq!(prepared.mcp_extra_args, "{\"database\":\"blogdb\"}");
+        assert_eq!(
+            prepared.ch_headers.as_deref(),
+            Some("CF-Access-Client-Id: old"),
+            "a blank header box keeps the saved set"
+        );
+
+        let cleared = json!({"id": "c1", "ch_headers_clear": true});
+        let prepared = prepare(Some(&saved), cleared.as_object().expect("object")).expect("prepared");
+        assert_eq!(prepared.ch_headers.as_deref(), Some(""), "the clear checkbox removes the set");
+    }
+
+    #[test]
+    fn a_new_clickhouse_path_defaults_to_the_root() {
+        let prepared = prepare(None, json!({"kind": "clickhouse", "dbname": "chip"}).as_object().expect("object"))
+            .expect("prepared");
+        assert_eq!(prepared.ch_path, "/");
+        let prepared = prepare(None, json!({"kind": "clickhouse", "dbname": "chip", "ch_path": "clickhouse"}).as_object().expect("object"))
+            .expect("prepared");
+        assert_eq!(prepared.ch_path, "/clickhouse");
     }
 }

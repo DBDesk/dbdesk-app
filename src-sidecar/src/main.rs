@@ -288,8 +288,30 @@ async fn tableplus_import(State(app): State<App>, Json(body): Json<TablePlusImpo
 }
 
 async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
-    let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-    let connection = connectable(&app, id).await?;
+    let object = body.as_object().cloned().unwrap_or_default();
+    let id = object.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let existing = if id.is_empty() {
+        None
+    } else {
+        Some(app.store.connection(&id).map_err(internal)?)
+    };
+    // Test the form on screen, not the version last saved: the draft's fields are laid over the stored ones.
+    let mut connection = connections::prepare(existing.as_ref(), &object)?;
+    if connection.kind == "mcp" && !connection.mcp_url.trim().is_empty() {
+        match mcp::access_token(&app.store, &app.store.data_dir(), &connection.mcp_url).await {
+            Ok(token) if !token.is_empty() => connection.token = Some(token),
+            // A URL that changed since the draft opened must not keep the old server's token.
+            Ok(_) if existing.as_ref().map(|saved| saved.mcp_url != connection.mcp_url).unwrap_or(false) => {
+                connection.token = None;
+            }
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(port) = app.tunnels.lock().await.get(&id).copied() {
+        connection.host = "127.0.0.1".to_string();
+        connection.port = i64::from(port);
+    }
     Ok(Json(connections::test(&connection).await?))
 }
 
@@ -570,12 +592,18 @@ async fn mcp_authorize(State(app): State<App>, Json(body): Json<Value>) -> Api<V
 
 async fn mcp_status(State(app): State<App>, Query(query): Query<TableQuery>) -> Api<Value> {
     let url = if query.url.trim().is_empty() { query.key.trim() } else { query.url.trim() };
-    // An expired access token can usually be replaced by its refresh token; try that before reporting, so the
-    // drawer never keeps a green "Authorized" over a session the server has already refused to refresh.
+    // Try the refresh before reporting. When it cannot produce a token, authorized must stop being green:
+    // a saved token is not a working server, and the drawer should show the firewall error and Ray ID.
+    let mut answer = mcp::status(&app.store.data_dir(), url);
     if !url.is_empty() {
-        let _ = mcp::access_token(&app.store, &app.store.data_dir(), url).await;
+        if let Err(error) = mcp::access_token(&app.store, &app.store.data_dir(), url).await {
+            if let Some(object) = answer.as_object_mut() {
+                object.insert("authorized".into(), json!(false));
+                object.insert("error".into(), json!(error.1));
+            }
+        }
     }
-    Ok(Json(mcp::status(&app.store.data_dir(), url)))
+    Ok(Json(answer))
 }
 
 async fn mcp_logout(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
@@ -1745,6 +1773,7 @@ mod tests {
             ssh_password_enc: String::new(),
             ssh_password: None,
             token: None,
+            ..Connection::blank()
         };
         assert_eq!(database_of(&connection, ""), "app");
         assert_eq!(database_of(&connection, "other"), "other");

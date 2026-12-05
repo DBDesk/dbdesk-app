@@ -202,6 +202,7 @@ pub struct Gateway<'a> {
 pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiError> {
     let client = reqwest::Client::builder()
         .timeout(gateway.timeout)
+        .user_agent("DB Desk")
         .build()
         .map_err(|error| internal("MCP", error))?;
     let mut initialize = client
@@ -225,12 +226,22 @@ pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiErr
         initialize = initialize.header(name, value);
     }
     let response = initialize.send().await.map_err(|error| internal("MCP", error))?;
+    let init_status = response.status();
     let session = response
         .headers()
         .get("mcp-session-id")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let _ = response.text().await;
+    let init_text = response.text().await.unwrap_or_default();
+    if !init_status.is_success() {
+        if let Some(message) = cloudflare_block("MCP", init_status.as_u16(), &init_text) {
+            return Err(bad_request(message));
+        }
+        if init_status.as_u16() == 401 || init_status.as_u16() == 403 {
+            return Err(bad_request(auth_failure("MCP", init_status.as_u16(), gateway.token.is_some())));
+        }
+        return Err(bad_request(format!("MCP: {}", first_line(&init_text))));
+    }
 
     let mut arguments = json!({ gateway.sql_argument: sql });
     if let Some(Value::Object(extra)) = gateway.extra {
@@ -261,6 +272,9 @@ pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiErr
     let status = response.status();
     let text = response.text().await.map_err(|error| internal("MCP", error))?;
     if !status.is_success() {
+        if let Some(message) = cloudflare_block("MCP", status.as_u16(), &text) {
+            return Err(bad_request(message));
+        }
         if status.as_u16() == 401 || status.as_u16() == 403 {
             return Err(bad_request(auth_failure("MCP", status.as_u16(), gateway.token.is_some())));
         }
@@ -368,6 +382,33 @@ pub fn parse_envelope(text: &str) -> Result<Value, ApiError> {
         }
     }
     Err(bad_request(format!("the gateway answered something that is not JSON: {}", first_line(text))))
+}
+
+/// A Cloudflare edge block is not an OAuth failure and not a database error: it is a firewall in front of
+/// the endpoint. The page names a Ray ID, which is the only thing the server owner can use to find the rule.
+pub fn cloudflare_block(what: &str, status: u16, body: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let edge = lower.contains("cloudflare")
+        && (lower.contains("attention required") || lower.contains("you have been blocked"));
+    let access = lower.contains("cloudflare access") || lower.contains("cf-access");
+    if !edge && !access {
+        return None;
+    }
+    let ray = ray_id(body);
+    let ray = if ray.is_empty() { String::new() } else { format!(", Ray ID {ray}") };
+    let hint = if access {
+        "Cloudflare Access denied the request. If this endpoint uses a service token, add its CF-Access-Client-Id and CF-Access-Client-Secret headers, or ask the server owner to allow this client."
+    } else {
+        "Cloudflare blocked the request. This is the server's firewall, not DB Desk's token; ask the server owner to allow this client, then try again."
+    };
+    Some(format!("{what}: {hint} ({status}{ray})"))
+}
+
+fn ray_id(body: &str) -> String {
+    let Some(rest) = body.split("Ray ID:").nth(1) else {
+        return String::new();
+    };
+    rest.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric()).collect()
 }
 
 /// What to say when a gateway server rejects the request as unauthorized.
@@ -572,5 +613,22 @@ mod failure_message_tests {
     fn plain_text_is_left_alone() {
         assert_eq!(failure_message("connection refused"), "connection refused");
         assert_eq!(failure_message(""), "");
+    }
+
+    #[test]
+    fn a_cloudflare_block_names_the_edge_and_the_ray_id() {
+        let page = "<html><title>Attention Required! | Cloudflare</title>\n\
+            Sorry, you have been blocked ... Cloudflare Ray ID: a6527e089d773e42</html>";
+        let message = cloudflare_block("MCP", 403, page).expect("recognised");
+        assert!(message.contains("Cloudflare"), "{message}");
+        assert!(message.contains("a6527e089d773e42"), "the server owner needs the Ray ID: {message}");
+        assert!(message.contains("firewall"), "{message}");
+        assert!(!message.contains("rejected DB Desk's token"), "it is not an OAuth rejection: {message}");
+    }
+
+    #[test]
+    fn an_ordinary_auth_answer_is_not_a_cloudflare_block() {
+        assert!(cloudflare_block("MCP", 401, r#"{"error":"unauthorized"}"#).is_none());
+        assert!(cloudflare_block("MCP", 500, "upstream failed").is_none());
     }
 }

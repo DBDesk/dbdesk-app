@@ -1458,9 +1458,48 @@ pub mod mysql {
 pub mod clickhouse {
     use super::*;
 
+    /// The same browser-shaped user agent the Python backend sent. Cloudflare in front of a ClickHouse
+    /// endpoint (and its Access policy) treats a bare client differently, and this is not a browser either way.
+    const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 \
+        (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
     fn base(connection: &Connection) -> String {
         let scheme = if connection.ssl() { "https" } else { "http" };
-        format!("{scheme}://{}:{}", connection.host, if connection.port == 0 { 8123 } else { connection.port })
+        let port = if connection.port == 0 { 8123 } else { connection.port };
+        let path = connection.ch_path.trim();
+        if path.is_empty() || path == "/" {
+            return format!("{scheme}://{}:{port}/", connection.host);
+        }
+        if path.starts_with('/') {
+            format!("{scheme}://{}:{port}{path}", connection.host)
+        } else {
+            format!("{scheme}://{}:{port}/{path}", connection.host)
+        }
+    }
+
+    /// Lines of `Name: value`, the shape the connection form stores. Header names that would change the
+    /// request framing are ignored, exactly like the Python backend.
+    fn custom_headers(raw: Option<&str>) -> Vec<(String, String)> {
+        const DENY: [&str; 4] = ["host", "content-length", "connection", "transfer-encoding"];
+        raw.unwrap_or("")
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    return None;
+                }
+                let (name, value) = line.split_once(':')?;
+                let name = name.trim();
+                if name.is_empty()
+                    || name.len() > 64
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    || DENY.contains(&name.to_ascii_lowercase().as_str())
+                {
+                    return None;
+                }
+                Some((name.to_string(), value.trim().chars().take(4000).collect()))
+            })
+            .collect()
     }
 
     /// ClickHouse answers JSON over its HTTP interface; no driver binary, no protocol to reimplement.
@@ -1471,7 +1510,13 @@ pub mod clickhouse {
             .map_err(|error| internal("ClickHouse", error))?;
         let mut request = client
             .post(format!("{}?default_format=JSON", base(connection)))
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "*/*")
+            .header("Content-Type", "text/plain; charset=utf-8")
             .body(sql.to_string());
+        for (name, value) in custom_headers(connection.ch_headers.as_deref()) {
+            request = request.header(name, value);
+        }
         if !database.is_empty() {
             request = request.query(&[("database", database)]);
         }
@@ -1482,9 +1527,20 @@ pub mod clickhouse {
         let status = response.status();
         let text = response.text().await.map_err(|error| internal("ClickHouse", error))?;
         if !status.is_success() {
+            if let Some(message) = crate::gateway::cloudflare_block("ClickHouse", status.as_u16(), &text) {
+                return Err(bad_request(message));
+            }
             return Err(bad_request(format!("ClickHouse: {}", first_line(&text))));
         }
-        serde_json::from_str(&text).map_err(|error| internal("ClickHouse", error))
+        match serde_json::from_str(&text) {
+            Ok(value) => Ok(value),
+            Err(_) => {
+                if let Some(message) = crate::gateway::cloudflare_block("ClickHouse", status.as_u16(), &text) {
+                    return Err(bad_request(message));
+                }
+                Err(bad_request(format!("ClickHouse: answered non-JSON: {}", first_line(&text))))
+            }
+        }
     }
 
     fn first_line(text: &str) -> String {
@@ -1591,6 +1647,45 @@ pub mod clickhouse {
 
     fn escape(value: &str) -> String {
         value.replace('\\', "\\\\").replace('\'', "\\'")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn the_http_endpoint_gets_the_path_and_saved_headers() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            let app = axum::Router::new().route(
+                "/ch",
+                axum::routing::post(
+                    |headers: axum::http::HeaderMap, uri: axum::http::Uri| async move {
+                        assert_eq!(
+                            headers.get("cf-access-client-id").and_then(|value| value.to_str().ok()),
+                            Some("id")
+                        );
+                        assert_eq!(
+                            headers.get("cf-access-client-secret").and_then(|value| value.to_str().ok()),
+                            Some("secret")
+                        );
+                        assert!(uri.query().unwrap_or("").contains("database=blogdb"), "{uri}");
+                        axum::Json(json!({ "meta": [], "data": [] }))
+                    },
+                ),
+            );
+            tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let mut connection = Connection::blank();
+            connection.kind = "clickhouse".into();
+            connection.host = "127.0.0.1".into();
+            connection.port = i64::from(port);
+            connection.ch_path = "/ch".into();
+            connection.ch_headers =
+                Some("CF-Access-Client-Id: id\nCF-Access-Client-Secret: secret".into());
+            let value = post(&connection, "blogdb", "SELECT 1").await.expect("request");
+            assert_eq!(value["data"], json!([]));
+        }
     }
 }
 

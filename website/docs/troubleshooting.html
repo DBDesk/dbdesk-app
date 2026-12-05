@@ -112,6 +112,18 @@ exports/backups when you tick <strong>Include passwords</strong>. <code>Host</co
 rejected so the HTTP client keeps control of the transport. The same fields can
 carry other proxy headers (e.g. an API gateway token).</p>
 <h2 id="common-errors">Common errors</h2>
+<p><strong>MCP: Cloudflare blocked the request (403, Ray ID …)</strong> — the edge in front of
+the MCP server refused DB Desk; this is not an OAuth failure. The drawer no
+longer shows a green <strong>Authorized</strong> when the refresh fails; it shows the
+firewall message instead. Ask the Cloudflare owner to check the Ray ID and add a
+WAF skip/allow for the MCP endpoint, or send the service-token headers if it is
+behind Cloudflare Access. Once the edge allows the request, click
+<strong>Re-authorize</strong> and try again.</p>
+<p><strong>ClickHouse: Cloudflare Access denied the request</strong> — the connection is behind
+a Zero Trust application. Fill <strong>Custom HTTP headers</strong> with
+<code>CF-Access-Client-Id</code> and <code>CF-Access-Client-Secret</code> (see the ClickHouse
+section above). Older 0.17.x builds dropped these headers on save; 0.17.5 keeps
+them sealed and sends them on every query.</p>
 <p><strong>MCP: <code>unknown tool "query"</code></strong> — the server does not expose a tool with that
 literal name. Open the connection, click <strong>Detect tools</strong>, and pick the tool
 that runs SQL (often <code>&lt;name&gt;_query</code>). The tool determines the database; the

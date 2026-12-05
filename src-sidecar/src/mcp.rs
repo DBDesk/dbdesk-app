@@ -23,6 +23,7 @@ fn internal(what: &str, error: impl std::fmt::Display) -> ApiError {
 fn client() -> Result<reqwest::Client, ApiError> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
+        .user_agent("DB Desk")
         .build()
         .map_err(|error| internal("MCP", error))
 }
@@ -300,8 +301,12 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
         .await
         .map_err(|error| internal("MCP token refresh", error))?;
     let status = response.status();
-    let payload: Value = response.json().await.unwrap_or(Value::Null);
+    let text = response.text().await.unwrap_or_default();
     if !status.is_success() {
+        if let Some(message) = crate::gateway::cloudflare_block("MCP", status.as_u16(), &text) {
+            return Err(bad_request(message));
+        }
+        let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         let code = payload.get("error").and_then(Value::as_str).unwrap_or("");
         let description = payload.get("error_description").and_then(Value::as_str).unwrap_or("");
         // A refresh the server will never honour again is a dead authorization. Forgetting it is what makes the
@@ -319,6 +324,12 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
         } else {
             format!("{code}: {description}")
         };
+        // A plain HTML/edge answer has no OAuth error fields; keep its first line so the message is not empty.
+        let detail = if detail.is_empty() {
+            text.lines().next().unwrap_or("").trim().chars().take(200).collect::<String>()
+        } else {
+            detail
+        };
         return Err(internal(
             "MCP token refresh",
             format!(
@@ -327,6 +338,7 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
             ),
         ));
     }
+    let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     let Some(fresh) = payload.get("access_token").and_then(Value::as_str) else {
         return Err(internal("MCP token refresh", "the server returned no access_token"));
     };
@@ -400,6 +412,10 @@ pub async fn tools(url: &str, token: &str) -> Result<Vec<Value>, ApiError> {
         let status = response.status();
         let text = response.text().await.map_err(|error| internal("MCP", error))?;
         if !status.is_success() {
+            // a firewall in front of the server is not an OAuth failure; name the edge, with its Ray ID
+            if let Some(message) = crate::gateway::cloudflare_block("MCP", status.as_u16(), &text) {
+                return Err(bad_request(message));
+            }
             // same rule as the query path: an auth rejection names the fix, anything else keeps the server's words
             if status.as_u16() == 401 || status.as_u16() == 403 {
                 return Err(bad_request(crate::gateway::auth_failure("MCP", status.as_u16(), !token.is_empty())));

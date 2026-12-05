@@ -12,7 +12,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 const AAD: &[u8] = b"dbdesk";
 const SECRET_FIELDS: [&str; 6] = [
@@ -42,6 +42,10 @@ impl Connection {
             password_enc: String::new(),
             password: None,
             sslmode: String::new(),
+            ch_path: "/".into(),
+            ch_headers_enc: String::new(),
+            ch_headers: None,
+            ch_header_names: Vec::new(),
             mcp_dialect: String::new(),
             mcp_url: String::new(),
             mcp_tool: String::new(),
@@ -58,6 +62,7 @@ impl Connection {
             ssh_password_enc: String::new(),
             ssh_password: None,
             token: None,
+            extra: Map::new(),
         }
     }
 
@@ -99,6 +104,17 @@ pub struct Connection {
     pub password: Option<String>,
     #[serde(default)]
     pub sslmode: String,
+    /// The path of the ClickHouse HTTP endpoint; "/" unless it is mounted on a subpath.
+    #[serde(default)]
+    pub ch_path: String,
+    /// Custom ClickHouse headers (Cloudflare Access, ...), sealed like a password.
+    #[serde(default)]
+    pub ch_headers_enc: String,
+    #[serde(default, skip_serializing)]
+    pub ch_headers: Option<String>,
+    /// Names only, so the window can say *which* headers are saved without ever returning their values.
+    #[serde(default)]
+    pub ch_header_names: Vec<String>,
     #[serde(default)]
     pub mcp_dialect: String,
     #[serde(default)]
@@ -134,6 +150,9 @@ pub struct Connection {
     /// Not stored: filled in by `Store::connection` so engines never see a sealed secret.
     #[serde(skip)]
     pub token: Option<String>,
+    /// Fields another backend (or a newer DB Desk) wrote are carried through a save instead of being dropped.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -180,6 +199,9 @@ impl Store {
         }
         if connection.ssh_password.is_none() && !connection.ssh_password_enc.is_empty() {
             connection.ssh_password = Some(self.decrypt(&connection.ssh_password_enc)?);
+        }
+        if connection.ch_headers.is_none() && !connection.ch_headers_enc.is_empty() {
+            connection.ch_headers = Some(self.decrypt(&connection.ch_headers_enc)?);
         }
         connection.token = self.token(&connection)?;
         // An MCP connection keeps its OAuth token in the token store (`mcp_tokens.json`), which is what
@@ -249,6 +271,14 @@ impl Store {
                 }
                 if let Some(ssh) = connection.ssh_password.take() {
                     connection.ssh_password_enc = self.seal(&ssh).unwrap_or_default();
+                }
+                if let Some(headers) = connection.ch_headers.take() {
+                    connection.ch_header_names = header_names(&headers);
+                    connection.ch_headers_enc = if headers.trim().is_empty() {
+                        String::new()
+                    } else {
+                        self.seal(&headers).unwrap_or_default()
+                    };
                 }
                 connection.token = None;
                 connection
@@ -367,6 +397,25 @@ fn home_dir() -> Result<PathBuf, String> {
     Ok(base.join("dbdesk"))
 }
 
+/// The names in a `Name: value` header block, for the window's "Saved:" line. Values are never exposed here.
+pub fn header_names(raw: &str) -> Vec<String> {
+    let mut names: Vec<String> = raw
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (name, _) = line.split_once(':')?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// What the app may see of a stored connection: everything except the sealed secrets.
 #[allow(dead_code)] // the typed public list is what the routes use; this is for ad-hoc redaction
 pub fn strip_secrets(value: &Value) -> Value {
@@ -441,6 +490,64 @@ mod tests {
         assert!(public.get("password_enc").is_none());
         assert!(public.get("ch_headers_enc").is_none());
         assert_eq!(public.get("name").and_then(Value::as_str), Some("X"));
+    }
+
+    #[test]
+    fn header_names_are_names_only() {
+        assert_eq!(
+            header_names("# a comment\nCF-Access-Client-Id: id\nCF-Access-Client-Secret : s3cret\n:bad"),
+            vec!["CF-Access-Client-Id".to_string(), "CF-Access-Client-Secret".to_string()]
+        );
+    }
+
+    #[test]
+    fn clickhouse_headers_are_sealed_named_and_never_returned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = Store::open_at(dir.path().to_path_buf()).expect("store");
+        std::fs::create_dir_all(store.data_dir()).expect("data");
+        std::fs::write(store.data_dir().join("vault.key"), [7u8; 32]).expect("key");
+        let mut connection = Connection::blank();
+        connection.id = "ch".into();
+        connection.kind = "clickhouse".into();
+        connection.ch_headers =
+            Some("CF-Access-Client-Id: id\nCF-Access-Client-Secret: s3cret".to_string());
+        store.save(vec![connection]).expect("saves");
+
+        let text = std::fs::read_to_string(store.data_dir().join("connections.json")).expect("file");
+        assert!(!text.contains("s3cret"), "header values must be sealed on disk: {text}");
+        let loaded = store.connection("ch").expect("loads");
+        assert_eq!(
+            loaded.ch_headers.as_deref(),
+            Some("CF-Access-Client-Id: id\nCF-Access-Client-Secret: s3cret")
+        );
+        let public = crate::connections::public(&loaded);
+        assert_eq!(public["ch_headers_set"], serde_json::json!(true));
+        assert!(public.get("ch_headers").is_none(), "the value is never sent to the window");
+        assert!(public["ch_header_names"]
+            .as_array()
+            .expect("names")
+            .iter()
+            .any(|name| name == "CF-Access-Client-Secret"));
+    }
+
+    #[test]
+    fn fields_from_another_backend_survive_a_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::write(
+            data.join("connections.json"),
+            serde_json::json!({"connections": [{
+                "id": "x", "kind": "postgres", "tunnel_command": "ssh -L 1:2:3 bastion"
+            }]})
+            .to_string(),
+        )
+        .expect("seed");
+        let mut store = Store::open_at(dir.path().to_path_buf()).expect("store");
+        let all = store.all();
+        store.save(all).expect("saves");
+        let text = std::fs::read_to_string(data.join("connections.json")).expect("file");
+        assert!(text.contains("tunnel_command"), "an unknown field was dropped on save: {text}");
     }
 }
 
