@@ -27,6 +27,7 @@ mod rest_http;
 mod server_mode;
 mod state;
 mod store;
+mod tableplus;
 mod transfer;
 mod tunnel;
 
@@ -264,6 +265,26 @@ async fn connection_delete(State(app): State<App>, Path(id): Path<String>) -> Ap
     connections::delete(&mut store, &id)?;
     app.store.reload();
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn tableplus_list() -> Api<Value> {
+    Ok(Json(tableplus::list()?))
+}
+
+#[derive(Deserialize)]
+struct TablePlusImportBody {
+    #[serde(default)]
+    ids: Vec<String>,
+    /// Reading a TablePlus password makes macOS ask for permission once per item, so it is opt-in.
+    #[serde(default)]
+    passwords: bool,
+}
+
+async fn tableplus_import(State(app): State<App>, Json(body): Json<TablePlusImportBody>) -> Api<Value> {
+    let mut store = app.store.snapshot();
+    let answer = tableplus::import(&mut store, &body.ids, body.passwords).await?;
+    app.store.reload();
+    Ok(Json(answer))
 }
 
 async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
@@ -1517,6 +1538,7 @@ fn api_routes(app: App) -> Router {
         .route("/api/query", post(run_query))
         .route("/api/export", get(export))
         .route("/api/import", post(import))
+        .route("/api/import/tableplus", get(tableplus_list).post(tableplus_import))
         .route("/api/ai/config", get(ai_config).post(ai_config_save))
         .route("/api/ai/models", post(ai_models))
         .route("/api/ai/sql", post(ai_ask))

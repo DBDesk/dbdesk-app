@@ -88,6 +88,7 @@ The full list is in [Features](docs/features.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | Requirements, run from source, build the macOS app, updates, data. |
 | [Features](docs/features.md) | Connections, grid, filters, SQL tabs, AI, MCP, desktop integration. |
+| [Migrating from TablePlus](docs/tableplus.md) | Import existing connections and saved passwords on macOS. |
 | [MCP server](docs/mcp.md) | Expose DB Desk to agents; tools, approvals, writes, access model. |
 | [Security & privacy](docs/security.md) | Trust model, secrets, AI privacy, permissions. |
 | [Security policy](SECURITY.md) · [Privacy statement](PRIVACY.md) | How to report a vulnerability, and what is stored where. |

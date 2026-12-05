@@ -116,11 +116,36 @@ function newTabKey() {
 const TABS_KEY = 'dbdesk.tabs.v1'
 const TABS_KEEP = 12 // tabs per connection+database; more than this is a browser, not a workspace
 
+// 0.17.1 and earlier read a gateway's table list by column position. An object row with no declared columns
+// came back sorted (EST_ROWS, KIND, NAME, SCHEMA_NAME), so the first two columns became a schema called "0"
+// and a table called "table". The reading is fixed, but the tab saved from that reply keeps re-opening the
+// phantom table and failing on every launch. Drop that exact shape once; a real table opens again in a click.
+function staleTab(tab) {
+  return Boolean(tab && tab.type === 'table' && String(tab.schema) === '0' && String(tab.table) === 'table')
+}
+
 function readTabStore() {
   try {
     const raw = uiGet(TABS_KEY)
     const parsed = raw ? JSON.parse(raw) : {}
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    if (!parsed || typeof parsed !== 'object') return {}
+    let changed = false
+    for (const scope of Object.values(parsed)) {
+      if (!scope || !Array.isArray(scope.tabs)) continue
+      const kept = scope.tabs.filter((tab) => {
+        if (!staleTab(tab)) return true
+        changed = true
+        return false
+      })
+      if (kept.length !== scope.tabs.length) {
+        scope.tabs = kept
+        if (!kept.some((tab) => tab.id === scope.activeTabId)) {
+          scope.activeTabId = kept.length ? kept[kept.length - 1].id : null
+        }
+      }
+    }
+    if (changed) writeTabStore(parsed)
+    return parsed
   } catch {
     return {}
   }
@@ -4661,10 +4686,307 @@ const DB_KIND_CARDS = [
   { kind: 'http', label: 'HTTP', port: 0 }
 ]
 
-function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
+// TablePlus keeps its connections on this Mac. The sidecar reads them on request; the button only exists in
+// the standalone app, because the Hermes plugin talks to a different backend and has no TablePlus data of its own.
+function TablePlusImport({ onClose, onImported, onDone }) {
+  const [state, setState] = useState({ loading: true, error: '', data: null })
+  const [chosen, setChosen] = useState({})
+  const [passwords, setPasswords] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState(null)
+  const [query, setQuery] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    call('/import/tableplus')
+      .then((data) => {
+        if (!alive) return
+        const picked = {}
+        for (const item of data.connections || []) if (item.importable) picked[item.id] = true
+        setState({ loading: false, error: '', data })
+        setChosen(picked)
+      })
+      .catch((error) => {
+        if (alive) setState({ loading: false, error: errText(error), data: null })
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const items = (state.data && state.data.connections) || []
+  const shown = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return items
+    return items.filter((item) =>
+      [item.name, item.group, item.driver, item.host, item.dbname].join(' ').toLowerCase().includes(needle)
+    )
+  }, [items, query])
+  const selectable = shown.filter((item) => item.importable)
+  const pickedIds = selectable.filter((item) => chosen[item.id]).map((item) => item.id)
+  const everyPicked = selectable.length > 0 && pickedIds.length === selectable.length
+
+  const toggleAll = () => {
+    const next = { ...chosen }
+    for (const item of selectable) next[item.id] = !everyPicked
+    setChosen(next)
+  }
+
+  const run = async () => {
+    if (pickedIds.length === 0) return
+    setBusy(true)
+    setState((current) => ({ ...current, error: '' }))
+    try {
+      const answer = await call('/import/tableplus', {
+        method: 'POST',
+        body: { ids: pickedIds, passwords }
+      })
+      setResult(answer)
+      if (onImported) await onImported(answer)
+    } catch (error) {
+      setState((current) => ({ ...current, error: errText(error) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const imported = (result && result.imported) || []
+  const skipped = (result && result.skipped) || []
+
+  const body = result
+    ? jsxs('div', {
+        key: 'result',
+        className: 'flex min-h-0 flex-1 flex-col gap-3',
+        children: [
+          jsx('div', {
+            key: 'summary',
+            className: 'text-xs',
+            children: `Imported ${imported.length} connection${imported.length === 1 ? '' : 's'}.`
+          }),
+          result.passwords
+            ? jsx('div', {
+                key: 'passwords',
+                className: 'text-[11px] text-(--ui-text-tertiary)',
+                children: `${result.passwords} password${result.passwords === 1 ? '' : 's'} copied from the keychain${
+                  result.ssh_passwords ? ` (${result.ssh_passwords} SSH)` : ''
+                }.`
+              })
+            : result.passwords_requested
+              ? jsx('div', {
+                  key: 'no-passwords',
+                  className: 'text-[11px] text-(--ui-text-tertiary)',
+                  children:
+                    'No saved passwords were copied — they were not in the keychain, or macOS permission was denied. Add them in Edit connection.'
+                })
+              : null,
+          skipped.length
+            ? jsxs('div', {
+                key: 'skipped',
+                className: 'flex min-h-0 flex-col gap-1 overflow-auto rounded-[3px] border border-(--ui-stroke-secondary)/60 p-2',
+                children: [
+                  jsx('div', {
+                    key: 'title',
+                    className: 'text-[11px] font-medium text-(--ui-text-secondary)',
+                    children: `${skipped.length} skipped`
+                  }),
+                  ...skipped.map((item, index) =>
+                    jsx(
+                      'div',
+                      {
+                        className: 'text-[10.5px] text-(--ui-text-tertiary)',
+                        children: `${item.name || item.id}: ${item.reason}`
+                      },
+                      `${item.id || item.name}-${index}`
+                    )
+                  )
+                ]
+              })
+            : null,
+          jsx('div', {
+            key: 'done',
+            className: 'flex justify-end',
+            children: jsx(Button, { variant: 'default', size: 'sm', onClick: onDone || onClose, children: 'Done' })
+          })
+        ]
+      })
+    : null
+
+  return jsx('div', {
+    className: 'absolute inset-0 z-50 flex items-center justify-center bg-black/30 p-4',
+    children: jsxs('div', {
+      className:
+        'flex max-h-[85vh] w-[560px] max-w-full flex-col gap-3 rounded-[4px] border border-(--ui-stroke-secondary) bg-background p-4 shadow-2xl',
+      children: [
+        jsxs('div', {
+          key: 'head',
+          className: 'flex items-center justify-between gap-2',
+          children: [
+            jsx('div', { className: 'text-sm font-semibold', children: 'Import from TablePlus' }),
+            jsx(Button, {
+              variant: 'ghost',
+              size: 'icon-xs',
+              onClick: onClose,
+              children: jsx(Codicon, { name: 'close' })
+            })
+          ]
+        }),
+        state.error
+          ? jsx('div', {
+              key: 'err',
+              className:
+                'rounded-[3px] border border-destructive/20 bg-destructive/10 px-2 py-1 font-mono text-[10.5px] whitespace-pre-wrap text-destructive',
+              children: state.error
+            })
+          : null,
+        result
+          ? body
+          : state.loading
+            ? jsx('div', { key: 'loading', className: 'text-xs text-(--ui-text-tertiary)', children: 'Reading TablePlus…' })
+            : !state.data || !state.data.available
+              ? jsxs('div', {
+                  key: 'missing',
+                  className: 'flex flex-col gap-2 text-xs text-(--ui-text-tertiary)',
+                  children: [
+                    jsx('div', {
+                      key: 'why',
+                      children: isMacPlatform()
+                        ? 'TablePlus was not found on this Mac. Install it, open it once, then try again.'
+                        : 'Import from TablePlus is only available in the macOS app.'
+                    }),
+                    state.data && state.data.source
+                      ? jsx('div', {
+                          key: 'path',
+                          className: 'font-mono text-[10.5px]',
+                          children: state.data.source
+                        })
+                      : null
+                  ]
+                })
+              : jsxs('div', {
+                  key: 'list',
+                  className: 'flex min-h-0 flex-1 flex-col gap-2',
+                  children: [
+                    jsxs('div', {
+                      key: 'tools',
+                      className: 'flex items-center gap-2',
+                      children: [
+                        jsx(Input, {
+                          value: query,
+                          placeholder: 'Filter connections…',
+                          onChange: (event) => setQuery(event.target.value)
+                        }),
+                        jsx(Button, {
+                          variant: 'ghost',
+                          size: 'sm',
+                          onClick: toggleAll,
+                          children: everyPicked ? 'Select none' : 'Select all'
+                        })
+                      ]
+                    }),
+                    jsx('div', {
+                      key: 'rows',
+                      className: 'flex min-h-0 flex-1 flex-col gap-1 overflow-auto pr-1',
+                      children: shown.map((item) =>
+                        jsxs(
+                          'label',
+                          {
+                            className:
+                              'flex items-start gap-2 rounded-[3px] border border-(--ui-stroke-secondary)/50 p-2 ' +
+                              (item.importable ? '' : 'opacity-50'),
+                            children: [
+                              jsx('input', {
+                                type: 'checkbox',
+                                className: 'mt-0.5 accent-primary',
+                                disabled: !item.importable,
+                                checked: Boolean(item.importable && chosen[item.id]),
+                                onChange: () =>
+                                  setChosen((current) => ({ ...current, [item.id]: !current[item.id] }))
+                              }),
+                              jsxs('div', {
+                                className: 'min-w-0 flex-1',
+                                children: [
+                                  jsxs('div', {
+                                    className: 'flex items-center gap-2',
+                                    children: [
+                                      jsx('span', {
+                                        className: 'truncate text-xs font-medium',
+                                        children: item.name
+                                      }),
+                                      item.production
+                                        ? jsx('span', {
+                                            className:
+                                              'rounded-[2px] bg-amber-500/15 px-1 text-[9px] text-amber-700 dark:text-amber-300',
+                                            children: 'production'
+                                          })
+                                        : null
+                                    ]
+                                  }),
+                                  jsx('div', {
+                                    className: 'truncate font-mono text-[10px] text-(--ui-text-tertiary)',
+                                    children: `${item.kind || item.driver} · ${item.host || item.dbname}${
+                                      item.port ? `:${item.port}` : ''
+                                    }${item.dbname ? `/${item.dbname}` : ''}${
+                                      item.group ? ` · ${item.group}` : ''
+                                    }`
+                                  }),
+                                  item.note
+                                    ? jsx('div', {
+                                        className:
+                                          'text-[10px] ' +
+                                          (item.importable ? 'text-(--ui-text-tertiary)' : 'text-destructive'),
+                                        children: item.note
+                                      })
+                                    : null
+                                ]
+                              })
+                            ]
+                          },
+                          item.id
+                        )
+                      )
+                    }),
+                    jsx('label', {
+                      key: 'passwords',
+                      className: 'flex items-center gap-2 text-[11px] text-(--ui-text-secondary)',
+                      children: [
+                        jsx('input', {
+                          type: 'checkbox',
+                          className: 'accent-primary',
+                          checked: passwords,
+                          onChange: (event) => setPasswords(event.target.checked)
+                        }),
+                        'Also import saved passwords (macOS will ask to allow access)'
+                      ]
+                    }),
+                    jsxs('div', {
+                      key: 'actions',
+                      className: 'flex items-center justify-end gap-2',
+                      children: [
+                        jsx('span', {
+                          className: 'mr-auto text-[10.5px] text-(--ui-text-tertiary)',
+                          children: `${pickedIds.length} of ${selectable.length} selected`
+                        }),
+                        jsx(Button, {
+                          variant: 'default',
+                          size: 'sm',
+                          disabled: busy || pickedIds.length === 0,
+                          onClick: run,
+                          children: busy ? 'Importing…' : 'Import selected'
+                        })
+                      ]
+                    })
+                  ]
+                })
+      ]
+    })
+  })
+}
+
+function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
+  const [tablePlusOpen, setTablePlusOpen] = useState(false)
   const [mcpStatus, setMcpStatus] = useState(null)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpInspect, setMcpInspect] = useState(null)
@@ -4863,6 +5185,15 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
               })
             ]
           }),
+          standalone && !editing
+            ? jsx('button', {
+                key: 'tableplus',
+                type: 'button',
+                className: 'self-start text-[11px] text-primary hover:underline',
+                onClick: () => setTablePlusOpen(true),
+                children: 'Import from TablePlus…'
+              })
+            : null,
           jsxs('div', {
             key: 'name',
             className: 'flex flex-col gap-3',
@@ -5845,7 +6176,18 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted }) {
             ]
           })
         ]
-      })
+      }),
+      tablePlusOpen
+        ? jsx(TablePlusImport, {
+            key: 'tableplus-import',
+            onClose: () => setTablePlusOpen(false),
+            onDone: () => {
+              setTablePlusOpen(false)
+              onClose()
+            },
+            onImported
+          })
+        : null
     ]
   })
 }
@@ -9247,6 +9589,17 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     host.notify({ kind: 'info', message: `Saved connection “${connection.name}”` })
   }
 
+  // A bulk import does not replace the draft: the drawer stays open on its results, and the sidebar behind it
+  // already has the new connections when the person closes it.
+  const onTablePlusImported = async (answer) => {
+    await loadConnections()
+    const count = (answer.imported || []).length
+    host.notify({
+      kind: 'info',
+      message: `Imported ${count} connection${count === 1 ? '' : 's'} from TablePlus`
+    })
+  }
+
   const onDeleted = async (id) => {
     setDraft(null)
     if (selected) setSelected(null)
@@ -12179,7 +12532,8 @@ jsxs('div', {
             onDraft: setDraft,
             onClose: () => setDraft(null),
             onSaved,
-            onDeleted
+            onDeleted,
+            onImported: onTablePlusImported
           })
         : null
     ]

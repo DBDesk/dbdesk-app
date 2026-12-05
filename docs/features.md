@@ -11,6 +11,11 @@
   HTTP. Tools cover connections, databases, tables, columns, indexes, DDL,
   rows, CSV, SQL and the AI agent. Disabled by default; one toggle generates a
   bearer token.
+- **Import from TablePlus** — on macOS, **New connection → Import from
+  TablePlus…** reads TablePlus's own connection list, shows every connection
+  with its group, SSH details and production flag, and copies the ones you pick.
+  Saved passwords are optional; macOS asks permission once per item. See
+  [Migrating from TablePlus](tableplus.md).
 - **Keyboard shortcuts** — **⌘F** filter/search, **⌘R** refresh, **⌘⏎** run,
   **⌘S** save SQL, **⌘2 / ⌘T** new SQL tab, **⌘1 / 3 / 4** Data/Structure/Site,
   **⌘+ / ⌘− / ⌘0** zoom,

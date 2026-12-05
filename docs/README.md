@@ -2,6 +2,7 @@
 
 - [Getting started](getting-started.md) — requirements, source, build, updates, data.
 - [Features](features.md) — connections, grid, filters, SQL tabs, AI, MCP, desktop integration.
+- [Migrating from TablePlus](tableplus.md) — import existing connections and saved passwords.
 - [MCP server](mcp.md) — expose DB Desk to local agents, tools, approvals, writes.
 - [Security & privacy](security.md) — trust model, secrets, AI privacy.
 - [Development](development.md) — performance, tests, repository layout.
