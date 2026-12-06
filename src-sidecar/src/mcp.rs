@@ -269,18 +269,50 @@ pub fn remember(
     save_tokens(data_dir, &tokens)
 }
 
+/// One refresh at a time.
+///
+/// A rotating refresh token is single-use: two parallel refreshes with the same token make the second look like
+/// reuse, and the server revokes the whole family. The window opens several requests at once (tree, status,
+/// columns), and on a cold start all of them can see the same expired access token — which is why an update
+/// looked like it had logged the person out. The fast path below stays lock-free; only the refresh is serialized.
+static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A still-valid access token, or `None` when it is missing or about to expire. Pure read: no network.
+fn valid_access_token(store: &Store, data_dir: &std::path::Path, url: &str) -> Result<Option<String>, ApiError> {
+    let tokens = load_tokens(data_dir);
+    let Some(entry) = tokens.servers.get(url).and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let Some(sealed) = entry.get("access_enc").and_then(Value::as_str).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let expires_at = entry.get("expires_at").and_then(Value::as_i64).unwrap_or(0);
+    if expires_at > crate::approvals::epoch() as i64 + 60 {
+        return store
+            .decrypt(sealed)
+            .map(Some)
+            .map_err(|error| internal("MCP vault", error));
+    }
+    Ok(None)
+}
+
 /// A live access token, refreshed when it is about to expire. Empty means "not authorized".
 pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) -> Result<String, ApiError> {
+    if let Some(token) = valid_access_token(store, data_dir, url)? {
+        return Ok(token);
+    }
+    let _guard = REFRESH_LOCK.lock().await;
+    // While this request waited, another one may have refreshed and saved the new pair. Read again before
+    // spending the refresh token; this is the whole point of the lock.
+    if let Some(token) = valid_access_token(store, data_dir, url)? {
+        return Ok(token);
+    }
     let mut tokens = load_tokens(data_dir);
     let Some(entry) = tokens.servers.get(url).and_then(Value::as_object).cloned() else {
         return Ok(String::new());
     };
-    let Some(sealed) = entry.get("access_enc").and_then(Value::as_str).filter(|text| !text.is_empty()) else {
+    if entry.get("access_enc").and_then(Value::as_str).filter(|text| !text.is_empty()).is_none() {
         return Ok(String::new());
-    };
-    let expires_at = entry.get("expires_at").and_then(Value::as_i64).unwrap_or(0);
-    if expires_at > crate::approvals::epoch() as i64 + 60 {
-        return store.decrypt(sealed).map_err(|error| internal("MCP vault", error));
     }
     let Some(refresh_enc) = entry.get("refresh_enc").and_then(Value::as_str) else {
         return Err(expired_authorization());
@@ -1122,5 +1154,61 @@ mod tests {
         );
         let sealed = entry["access_enc"].as_str().expect("sealed");
         assert_eq!(store.decrypt(sealed).expect("unseals"), "fresh");
+    }
+
+    #[tokio::test]
+    async fn parallel_requests_refresh_a_rotating_token_only_once() {
+        use axum::routing::post;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let counter = Arc::clone(&calls);
+        let app = axum::Router::new().route(
+            "/token",
+            post(move || {
+                let counter = Arc::clone(&counter);
+                async move {
+                    // The second call is exactly what a rotating refresh token treats as reuse.
+                    if counter.fetch_add(1, Ordering::SeqCst) > 0 {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            axum::Json(json!({
+                                "error": "invalid_grant",
+                                "error_description": "refresh token reuse detected"
+                            })),
+                        );
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "access_token": "fresh",
+                            "refresh_token": "rotated",
+                            "expires_in": 3600
+                        })),
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let (_dir, store, data, url) = store_with_tokens(true, Some("old-refresh"));
+        let mut tokens: Value =
+            serde_json::from_str(&std::fs::read_to_string(data.join("mcp_tokens.json")).unwrap()).unwrap();
+        tokens["servers"][&url]["token_endpoint"] = json!(format!("http://127.0.0.1:{port}/token"));
+        std::fs::write(data.join("mcp_tokens.json"), serde_json::to_string(&tokens).unwrap()).unwrap();
+
+        // A window opens tree + status + columns at once; all three see the same expired access token.
+        let (first, second) = tokio::join!(
+            access_token(&store, &data, &url),
+            access_token(&store, &data, &url)
+        );
+        assert_eq!(first.expect("first"), "fresh");
+        assert_eq!(second.expect("second"), "fresh");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the refresh token was spent once");
+        assert!(load_tokens(&data).servers.get(&url).is_some(), "the rotated pair was saved");
     }
 }
