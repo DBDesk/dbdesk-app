@@ -100,8 +100,9 @@ type Api<T> = Result<Json<T>, ApiError>;
 
 #[derive(Clone)]
 struct App {
-    /// Open SSH forwards, by connection id. A tunnel is a thing that is running, so it lives here, not on disk.
-    tunnels: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, u16>>>,
+    /// Open forwards and tunnel commands, by connection id. A tunnel is a thing that is running, so it lives
+    /// here, not on disk.
+    tunnels: std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, tunnel::Running>>>,
     store: Store,
     /// Server mode's sessions and login throttle. Present always; only enforced when `DBDESK_SERVER=1`.
     gate: std::sync::Arc<server_mode::ServerMode>,
@@ -308,10 +309,8 @@ async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api
             Err(error) => return Err(error),
         }
     }
-    if let Some(port) = app.tunnels.lock().await.get(&id).copied() {
-        connection.host = "127.0.0.1".to_string();
-        connection.port = i64::from(port);
-    }
+    let tunnel_id = connection.id.clone();
+    let connection = with_tunnel(&app, &tunnel_id, connection).await?;
     Ok(Json(connections::test(&connection).await?))
 }
 
@@ -1154,18 +1153,18 @@ struct TunnelBody {
     connection_id: String,
 }
 
-/// `POST /api/tunnel` — log in to the bastion, forward a loopback port, and remember which connection it
-/// belongs to. Later calls for that connection are sent to the forward instead of the real address.
-async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Api<Value> {
-    let connection = connectable(&app, &body.connection_id).await?;
+/// Open the tunnel a connection names: its custom command when set, otherwise its SSH bastion.
+async fn open_connection_tunnel(connection: &Connection) -> Result<tunnel::Running, ApiError> {
+    if !connection.tunnel_command.trim().is_empty() {
+        return tunnel::command(connection).await;
+    }
     if connection.ssh_host.trim().is_empty() {
         return Err(bad_request(format!(
-            "{} has no SSH bastion configured",
+            "{} has no SSH bastion or custom tunnel command configured",
             connection.name
         )));
     }
-    let started = Instant::now();
-    let tunnel = tunnel::open(tunnel::Bastion {
+    tunnel::open(tunnel::Bastion {
         host: connection.ssh_host.clone(),
         port: if connection.ssh_port == 0 { 22 } else { connection.ssh_port },
         user: connection.ssh_user.clone(),
@@ -1173,18 +1172,63 @@ async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Ap
         target_host: connection.host.clone(),
         target_port: connection.port.clamp(1, 65_535) as u16,
     })
-    .await?;
-    let port = tunnel.port;
+    .await
+}
+
+/// `POST /api/tunnel` — open the forward for a connection and remember it. Later calls for that connection are
+/// sent through it.
+async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Api<Value> {
+    let connection = app.store.connection(&body.connection_id).map_err(internal)?;
+    let started = Instant::now();
+    let running = open_connection_tunnel(&connection).await?;
+    let port = running.port;
     let answers = tunnel::reachable(port).await;
-    app.tunnels.lock().await.insert(body.connection_id.clone(), port);
-    // the accept loop runs until the process ends; dropping the join handle detaches it rather than killing it
-    let task = tunnel.task;
-    drop(task);
+    app.tunnels.lock().await.insert(body.connection_id.clone(), running);
     Ok(Json(json!({
         "port": port,
         "listening": answers,
         "duration_ms": started.elapsed().as_millis() as u64,
     })))
+}
+
+/// A tunnel is opened once per connection, even when the window asks for the tree, columns and rows at the same
+/// moment. The check, a second check after the lock, and the insert all live together so two requests cannot
+/// each start an SSM session for the same connection.
+static TUNNEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn with_tunnel(app: &App, id: &str, mut connection: Connection) -> Result<Connection, ApiError> {
+    if matches!(connection.kind.as_str(), "mcp" | "http" | "sqlite" | "duckdb")
+        || (connection.ssh_host.trim().is_empty() && connection.tunnel_command.trim().is_empty())
+    {
+        return Ok(connection);
+    }
+    let current = {
+        let tunnels = app.tunnels.lock().await;
+        tunnels.get(id).map(|running| (running.port, running.via_loopback))
+    };
+    let (port, via_loopback) = match current {
+        Some(info) => info,
+        None => {
+            let _guard = TUNNEL_LOCK.lock().await;
+            let current = {
+                let tunnels = app.tunnels.lock().await;
+                tunnels.get(id).map(|running| (running.port, running.via_loopback))
+            };
+            if let Some(info) = current {
+                info
+            } else {
+                let running = open_connection_tunnel(&connection).await?;
+                let info = (running.port, running.via_loopback);
+                app.tunnels.lock().await.insert(id.to_string(), running);
+                info
+            }
+        }
+    };
+    if via_loopback {
+        connection.host = "127.0.0.1".to_string();
+        connection.port = i64::from(port);
+    }
+    Ok(connection)
 }
 
 /// The connection as it should be reached right now: through the forward when one is open.
@@ -1201,11 +1245,7 @@ async fn connectable(app: &App, id: &str) -> Result<Connection, ApiError> {
             connection.token = Some(fresh);
         }
     }
-    if let Some(port) = app.tunnels.lock().await.get(id).copied() {
-        connection.host = "127.0.0.1".to_string();
-        connection.port = i64::from(port);
-    }
-    Ok(connection)
+    with_tunnel(app, id, connection).await
 }
 
 #[derive(Deserialize)]

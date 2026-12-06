@@ -5937,6 +5937,16 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
                       onChange: (event) => onDraft({ ...draft, tunnel_env: event.target.value })
                     })
+                  }),
+                  jsx(Field, {
+                    label: 'Tunnel timeout (seconds)',
+                    hint: 'How long to wait for the command to open Host:Port. SSM usually needs 10–25s.',
+                    children: jsx(Input, {
+                      type: 'number',
+                      value: draft.tunnel_timeout || 25,
+                      onChange: (event) =>
+                        onDraft({ ...draft, tunnel_timeout: Number(event.target.value) || 25 })
+                    })
                   })
                 ]
               }),

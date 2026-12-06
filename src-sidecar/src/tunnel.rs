@@ -8,11 +8,12 @@
 //! login, or reuse a session across connections after the tunnel is closed.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::store::Connection;
 use crate::{ApiError, bad_request};
 
 fn internal(what: &str, error: impl std::fmt::Display) -> ApiError {
@@ -48,16 +49,22 @@ impl russh::client::Handler for AcceptAll {
     }
 }
 
-/// A forward that is running, and the port it is listening on.
-pub struct Tunnel {
+/// A forward that is running.
+#[allow(dead_code)] // `task` and `child` are held to keep the tunnel alive, not read
+pub struct Running {
     pub port: u16,
     /// The accept loop. It runs for as long as the process does: a forward belongs to the session, and the
     /// session belongs to this task, so aborting it is what closes every connection going through it.
-    pub task: tokio::task::JoinHandle<()>,
+    pub task: Option<tokio::task::JoinHandle<()>>,
+    /// A custom tunnel command's process, kept alive for as long as the tunnel is registered.
+    pub child: Option<tokio::process::Child>,
+    /// True when the forward listens on loopback here, so the connection's host/port must be replaced.
+    /// A custom command opens the connection's own host:port, so it is false there.
+    pub via_loopback: bool,
 }
 
 /// Open the forward: log in once, listen on a loopback port, and give each connection its own channel.
-pub async fn open(bastion: Bastion) -> Result<Tunnel, ApiError> {
+pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
     if bastion.host.trim().is_empty() {
         return Err(bad_request("the SSH bastion has no host"));
     }
@@ -108,7 +115,94 @@ pub async fn open(bastion: Bastion) -> Result<Tunnel, ApiError> {
             });
         }
     });
-    Ok(Tunnel { port, task })
+    Ok(Running { port, task: Some(task), child: None, via_loopback: true })
+}
+
+/// Run an operator-supplied command (SSM port forwarding, cloudflared, a bastion script, ...) and wait for the
+/// connection's own `host:port` to accept. The command is the tunnel; keeping its child handle in the registry
+/// is what stops it from being reaped while the connection is in use.
+pub async fn command(connection: &Connection) -> Result<Running, ApiError> {
+    let command = connection.tunnel_command.trim();
+    if command.is_empty() {
+        return Err(bad_request("the custom tunnel command is empty"));
+    }
+    let host = if connection.host.trim().is_empty() { "127.0.0.1" } else { connection.host.trim() };
+    if !(1..=65_535).contains(&connection.port) {
+        return Err(bad_request("a custom tunnel needs a local port in Host/Port"));
+    }
+    let port = connection.port as u16;
+    if TcpStream::connect((host, port)).await.is_ok() {
+        return Ok(Running { port, task: None, child: None, via_loopback: false });
+    }
+
+    let suffix: String = connection
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let log_path = std::env::temp_dir().join(format!("dbdesk-tunnel-{suffix}.log"));
+    let file = std::fs::File::create(&log_path).map_err(|error| internal("tunnel command", error))?;
+    let mut child = tokio::process::Command::new("/bin/sh")
+        .arg("-lc")
+        .arg(command)
+        .envs(env_pairs(&connection.tunnel_env))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(file))
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| internal("tunnel command", error))?;
+
+    let seconds = connection.tunnel_timeout.clamp(5, 120) as u64;
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| internal("tunnel command", error))? {
+            let detail = log_tail(&log_path);
+            return Err(bad_request(format!(
+                "the tunnel command exited ({status}){detail}"
+            )));
+        }
+        if TcpStream::connect((host, port)).await.is_ok() {
+            return Ok(Running { port, task: None, child: Some(child), via_loopback: false });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill().await;
+            return Err(bad_request(format!(
+                "the tunnel command did not open {host}:{port} within {seconds}s"
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn env_pairs(raw: &str) -> Vec<(String, String)> {
+    raw.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (name, value) = line.split_once('=')?;
+            let name = name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some((
+                name.to_string(),
+                value.trim().trim_matches('"').trim_matches('\'').to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn log_tail(path: &std::path::Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let first = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
+    if first.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", first.chars().take(500).collect::<String>())
+    }
 }
 
 /// Read from a socket without consuming it: used by the check below, which only needs to know it answers.

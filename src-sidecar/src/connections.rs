@@ -338,7 +338,20 @@ pub fn delete(store: &mut Store, id: &str) -> Result<(), ApiError> {
 pub async fn test(connection: &Connection) -> Result<Value, ApiError> {
     let started = std::time::Instant::now();
     let probe = if connection.kind == "mcp" { "SELECT 1 AS ok" } else { probe_sql(&connection.kind) };
-    let page = engine::run(connection, &connection.dbname, probe, 1).await?;
+    let page = engine::run(connection, &connection.dbname, probe, 1).await.map_err(|error| {
+        let target = match connection.kind.as_str() {
+            "mcp" => connection.mcp_url.clone(),
+            "http" => connection.http_url.clone(),
+            "sqlite" | "duckdb" => connection.dbname.clone(),
+            _ if connection.host.is_empty() => connection.dbname.clone(),
+            _ => format!("{}:{}", connection.host, connection.port),
+        };
+        if target.is_empty() {
+            error
+        } else {
+            crate::ApiError(error.0, format!("{} ({target})", error.1))
+        }
+    })?;
     let detail = page.rows.first().and_then(|row| row.first()).cloned().unwrap_or(Value::Null);
     let server = if connection.kind == "mcp" {
         json!({
