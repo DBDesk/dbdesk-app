@@ -4987,6 +4987,9 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
   const [tablePlusOpen, setTablePlusOpen] = useState(false)
+  const [revealed, setRevealed] = useState('')
+  const [revealBusy, setRevealBusy] = useState(false)
+  const revealTimer = useRef(null)
   const [mcpStatus, setMcpStatus] = useState(null)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpInspect, setMcpInspect] = useState(null)
@@ -5127,6 +5130,41 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
       setErr(errText(error))
     } finally {
       setBusy('')
+    }
+  }
+
+  useEffect(
+    () => () => {
+      if (revealTimer.current) clearTimeout(revealTimer.current)
+    },
+    []
+  )
+
+  const revealPassword = async () => {
+    if (!draft.id) return
+    if (revealed) {
+      setRevealed('')
+      if (revealTimer.current) clearTimeout(revealTimer.current)
+      return
+    }
+    if (
+      !window.confirm(
+        'Show the saved password? Anyone looking at your screen can see it. It will hide again after 15 seconds.'
+      )
+    ) {
+      return
+    }
+    setRevealBusy(true)
+    setErr('')
+    try {
+      const result = await call(`/connections/${draft.id}/password`, { method: 'POST', body: {} })
+      setRevealed(result.password || '')
+      if (revealTimer.current) clearTimeout(revealTimer.current)
+      revealTimer.current = setTimeout(() => setRevealed(''), 15000)
+    } catch (error) {
+      setErr(errText(error))
+    } finally {
+      setRevealBusy(false)
     }
   }
 
@@ -5762,11 +5800,29 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                 ? jsx(Field, {
                     label: 'Password',
                     hint: editing ? 'Leave blank to keep the saved password.' : undefined,
-                    children: jsx(Input, {
-                      type: 'password',
-                      value: draft.password || '',
-                      placeholder: editing ? '••••••••' : '',
-                      onChange: set('password')
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-2',
+                      children: [
+                        jsx(Input, {
+                          type: revealed ? 'text' : 'password',
+                          value: revealed || draft.password || '',
+                          placeholder: editing ? '••••••••' : '',
+                          onChange: (event) => {
+                            setRevealed('')
+                            if (revealTimer.current) clearTimeout(revealTimer.current)
+                            onDraft({ ...draft, password: event.target.value })
+                          }
+                        }),
+                        editing && draft.has_password
+                          ? jsx(Button, {
+                              variant: 'secondary',
+                              size: 'sm',
+                              disabled: revealBusy,
+                              onClick: revealPassword,
+                              children: revealBusy ? '…' : revealed ? 'Hide' : 'Show'
+                            })
+                          : null
+                      ]
                     })
                   })
                 : null,

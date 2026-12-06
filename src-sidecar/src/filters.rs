@@ -1,0 +1,260 @@
+//! The grid's filters, as SQL.
+//!
+//! The window sends up to eight filters, each either a column/op/value row or a raw expression. The Python
+//! backend built these clauses per dialect; this is the Rust port of that rule. The clause is appended to the
+//! same `SELECT * FROM ...` the row reader already uses, so a filter cannot change which table is read.
+
+use serde_json::Value;
+
+use crate::store::Connection;
+use crate::{ApiError, bad_request};
+
+/// The SQL dialect a connection actually speaks. A gateway's transport (`mcp`/`http`) says nothing about the
+/// dialect, so the connection's own dialect field is the one that matters.
+pub fn dialect_for(connection: &Connection) -> &str {
+    match connection.kind.as_str() {
+        "mcp" => {
+            if connection.mcp_dialect.trim().is_empty() {
+                "postgres"
+            } else {
+                connection.mcp_dialect.as_str()
+            }
+        }
+        "http" => {
+            if connection.http_dialect.trim().is_empty() {
+                "postgres"
+            } else {
+                connection.http_dialect.as_str()
+            }
+        }
+        other => other,
+    }
+}
+
+fn quote(dialect: &str, name: &str) -> String {
+    match dialect.to_ascii_lowercase().as_str() {
+        "mysql" | "mariadb" | "clickhouse" => format!("`{}`", name.replace('`', "``")),
+        "mssql" | "sqlserver" => format!("[{}]", name.replace(']', "]]")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+fn literal(dialect: &str, value: &str) -> String {
+    let escaped = match dialect.to_ascii_lowercase().as_str() {
+        "mysql" | "mariadb" | "clickhouse" => value.replace('\\', "\\\\").replace('\'', "''"),
+        _ => value.replace('\'', "''"),
+    };
+    format!("'{escaped}'")
+}
+
+fn like_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+fn text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// One WHERE clause for the grid, or an empty string when no filter is usable.
+pub fn where_clause(dialect: &str, filters: &[Value]) -> Result<String, ApiError> {
+    let dialect = dialect.to_ascii_lowercase();
+    let mut clauses: Vec<String> = Vec::new();
+    for item in filters.iter().take(8) {
+        let Some(object) = item.as_object() else { continue };
+        if object.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = object.get("raw").and_then(Value::as_str).unwrap_or("").trim();
+        let mode = object.get("mode").and_then(Value::as_str).unwrap_or("");
+        let column = object.get("column").and_then(Value::as_str).unwrap_or("").trim();
+        if mode == "raw" || (!raw.is_empty() && column.is_empty()) {
+            let fragment = raw.trim_end_matches(';').trim();
+            if fragment.is_empty() {
+                continue;
+            }
+            if fragment.contains(';') || fragment.contains('\0') {
+                return Err(bad_request("a raw filter must be one SQL expression"));
+            }
+            clauses.push(format!("({fragment})"));
+            continue;
+        }
+        if column.is_empty() {
+            continue;
+        }
+        let mut op = object.get("op").and_then(Value::as_str).unwrap_or("eq").trim().to_ascii_lowercase();
+        let mut insensitive = object.get("insensitive").and_then(Value::as_bool).unwrap_or(true);
+        if let Some(base) = op.strip_suffix("_cs") {
+            op = base.to_string();
+            insensitive = false;
+        }
+        let target = quote(&dialect, column);
+        let value = text(object.get("value"));
+        if op != "isnull" && op != "notnull" && value.is_empty() {
+            continue;
+        }
+        match op.as_str() {
+            "isnull" => clauses.push(format!("{target} IS NULL")),
+            "notnull" => clauses.push(format!("{target} IS NOT NULL")),
+            "contains" | "startswith" | "endswith" => {
+                let escaped = like_escape(&value);
+                let pattern = match op.as_str() {
+                    "contains" => format!("%{escaped}%"),
+                    "startswith" => format!("{escaped}%"),
+                    _ => format!("%{escaped}"),
+                };
+                clauses.push(text_match(&dialect, &target, &op, &value, &pattern, insensitive)?);
+            }
+            "eq" | "neq" | "gt" | "lt" | "gte" | "lte" => {
+                let compare = match op.as_str() {
+                    "neq" => "<>",
+                    "gt" => ">",
+                    "lt" => "<",
+                    "gte" => ">=",
+                    "lte" => "<=",
+                    _ => "=",
+                };
+                clauses.push(format!("{target} {compare} {}", literal(&dialect, &value)));
+            }
+            _ => clauses.push(format!("{target} = {}", literal(&dialect, &value))),
+        }
+    }
+    Ok(clauses.join(" AND "))
+}
+
+fn text_match(
+    dialect: &str,
+    target: &str,
+    op: &str,
+    value: &str,
+    pattern: &str,
+    insensitive: bool,
+) -> Result<String, ApiError> {
+    let lit = literal(dialect, value);
+    let pat = literal(dialect, pattern);
+    match dialect {
+        "postgres" | "postgresql" | "duckdb" => {
+            let operator = if insensitive { "ILIKE" } else { "LIKE" };
+            Ok(format!("CAST({target} AS TEXT) {operator} {pat}"))
+        }
+        "sqlite" => {
+            let cast = format!("CAST({target} AS TEXT)");
+            let left = if insensitive { format!("lower({cast})") } else { cast };
+            let right = if insensitive {
+                format!("lower({lit})")
+            } else {
+                lit
+            };
+            match op {
+                "contains" => Ok(format!("instr({left}, {right}) > 0")),
+                "startswith" => Ok(format!(
+                    "{} = {right}",
+                    if insensitive {
+                        format!("lower(substr({left}, 1, length({right})))")
+                    } else {
+                        format!("substr({left}, 1, length({right}))")
+                    }
+                )),
+                _ => Ok(format!(
+                    "{} = {right}",
+                    if insensitive {
+                        format!("lower(substr({left}, -length({right})))")
+                    } else {
+                        format!("substr({left}, -length({right}))")
+                    }
+                )),
+            }
+        }
+        "mssql" | "sqlserver" => {
+            let collate = if insensitive {
+                " COLLATE Latin1_General_100_CI_AS"
+            } else {
+                " COLLATE Latin1_General_100_CS_AS"
+            };
+            Ok(format!("CAST({target} AS nvarchar(max)){collate} LIKE {pat}"))
+        }
+        "mysql" | "mariadb" => {
+            if insensitive {
+                Ok(format!(
+                    "LOWER(CAST({target} AS CHAR)) LIKE LOWER({pat})"
+                ))
+            } else {
+                Ok(format!("CAST({target} AS CHAR) LIKE BINARY {pat}"))
+            }
+        }
+        "clickhouse" => match op {
+            "contains" => {
+                let function = if insensitive {
+                    "positionCaseInsensitiveUTF8"
+                } else {
+                    "positionCaseSensitiveUTF8"
+                };
+                Ok(format!("{function}(toString({target}), {lit}) > 0"))
+            }
+            "startswith" => {
+                if insensitive {
+                    Ok(format!(
+                        "positionCaseInsensitiveUTF8(toString({target}), {lit}) = 1"
+                    ))
+                } else {
+                    Ok(format!("startsWith(toString({target}), {lit})"))
+                }
+            }
+            _ => Ok(format!("endsWith(toString({target}), {lit})")),
+        },
+        other => Err(bad_request(format!(
+            "filters are not implemented for the '{other}' dialect"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_varchar_contains_is_case_insensitive_by_default() {
+        let filters = vec![json!({
+            "mode": "column", "column": "name", "op": "contains", "value": "ali", "insensitive": true
+        })];
+        assert_eq!(
+            where_clause("postgres", &filters).unwrap(),
+            "CAST(\"name\" AS TEXT) ILIKE '%ali%'"
+        );
+    }
+
+    #[test]
+    fn mysql_gets_its_own_quoting_and_case_rule() {
+        let filters = vec![json!({
+            "mode": "column", "column": "name", "op": "contains", "value": "ali"
+        })];
+        assert_eq!(
+            where_clause("mysql", &filters).unwrap(),
+            "LOWER(CAST(`name` AS CHAR)) LIKE LOWER('%ali%')"
+        );
+    }
+
+    #[test]
+    fn raw_filters_are_one_expression() {
+        let filters = vec![json!({ "mode": "raw", "raw": "post_author = 1" })];
+        assert_eq!(where_clause("postgres", &filters).unwrap(), "(post_author = 1)");
+        let bad = vec![json!({ "mode": "raw", "raw": "1=1; drop table x" })];
+        assert!(where_clause("postgres", &bad).is_err());
+    }
+
+    #[test]
+    fn a_value_cannot_close_its_quote() {
+        let filters = vec![json!({
+            "mode": "column", "column": "name", "op": "eq", "value": "a' OR 1=1 --"
+        })];
+        assert_eq!(
+            where_clause("postgres", &filters).unwrap(),
+            "\"name\" = 'a'' OR 1=1 --'"
+        );
+    }
+}

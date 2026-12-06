@@ -17,6 +17,7 @@ mod agent;
 mod connections;
 mod ddl;
 mod engine;
+mod filters;
 mod mcp;
 mod panels;
 mod gateway;
@@ -195,6 +196,8 @@ struct RowsBody {
     order_by: String,
     #[serde(default)]
     order_dir: String,
+    #[serde(default)]
+    filters: Vec<Value>,
 }
 
 async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<Value> {
@@ -208,6 +211,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
     let limit = body.limit.unwrap_or(100).clamp(1, engine::MAX_ROWS);
     let offset = body.offset.unwrap_or(0).max(0);
     let started = Instant::now();
+    let where_sql = filters::where_clause(filters::dialect_for(&connection), &body.filters)?;
     let page = engine::rows(
         &connection,
         &RowQuery {
@@ -218,6 +222,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
             offset,
             order_by: &body.order_by,
             order_dir: &body.order_dir,
+            where_sql: &where_sql,
         },
     )
     .await?;
@@ -312,6 +317,19 @@ async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api
     let tunnel_id = connection.id.clone();
     let connection = with_tunnel(&app, &tunnel_id, connection).await?;
     Ok(Json(connections::test(&connection).await?))
+}
+
+/// `POST /api/connections/{id}/password` — reveal the saved password after the window's explicit confirmation.
+/// The value is returned once and never included in the connection list; the reveal is audited without it.
+async fn connection_password(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let connection = app.store.connection(&id).map_err(internal)?;
+    let password = connection.password.unwrap_or_default();
+    let audit_path = app.store.data_dir().join("audit.log");
+    let _ = approvals::audit(
+        &audit_path,
+        approvals::audit_entry(&id, "<reveal-password>", "revealed", None, ""),
+    );
+    Ok(Json(json!({ "password": password })))
 }
 
 async fn connection_databases(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
@@ -519,6 +537,12 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
     let limit = body.get("limit").and_then(Value::as_i64).unwrap_or(50_000).clamp(1, 200_000);
     let order_by = body.get("order_by").and_then(Value::as_str).unwrap_or("");
     let order_dir = body.get("order_dir").and_then(Value::as_str).unwrap_or("");
+    let filters_value = body
+        .get("filters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let where_sql = filters::where_clause(filters::dialect_for(&connection), &filters_value)?;
     let page = engine::rows(
         &connection,
         &RowQuery {
@@ -529,6 +553,7 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
             offset: 0,
             order_by,
             order_dir,
+            where_sql: &where_sql,
         },
     )
     .await?;
@@ -1380,6 +1405,7 @@ async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer:
                 offset: 0,
                 order_by: "",
                 order_dir: "",
+                where_sql: "",
             },
         )
         .await?
@@ -1615,6 +1641,7 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections", get(connections).post(connection_save))
         .route("/api/connections/save", post(connection_save))
         .route("/api/connections/{id}", delete(connection_delete))
+        .route("/api/connections/{id}/password", post(connection_password))
         .route("/api/connections/test", post(connection_test))
         .route("/api/connections/{id}/databases", get(connection_databases))
         .route("/api/connections/{id}/activity", get(connection_activity))

@@ -171,6 +171,8 @@ pub struct RowQuery<'a> {
     pub offset: i64,
     pub order_by: &'a str,
     pub order_dir: &'a str,
+    /// The grid's filters, already rendered for this dialect (empty means no WHERE).
+    pub where_sql: &'a str,
 }
 
 pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
@@ -245,6 +247,10 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
                 quote.of(query.schema),
                 quote.of(query.table)
             );
+            if !query.where_sql.is_empty() {
+                sql.push_str(" WHERE ");
+                sql.push_str(query.where_sql);
+            }
             if !query.order_by.is_empty() {
                 sql.push_str(&format!(" ORDER BY {} {}", quote.of(query.order_by), direction(query.order_dir)));
             }
@@ -588,6 +594,10 @@ pub mod duckdb_kind {
 
     pub fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
         let mut sql = format!("SELECT * FROM {}", target(query.schema, query.table, Quote::Double));
+        if !query.where_sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(query.where_sql);
+        }
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
         }
@@ -880,6 +890,10 @@ pub mod mssql {
             quote_bracket(schema),
             quote_bracket(query.table)
         );
+        if !query.where_sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(query.where_sql);
+        }
         let order = if query.order_by.is_empty() {
             "(SELECT NULL)".to_string()
         } else {
@@ -1073,6 +1087,10 @@ pub mod sqlite {
         let db = open(connection)?;
         let target = target(query.schema, query.table, Quote::Double);
         let mut sql = format!("SELECT * FROM {target}");
+        if !query.where_sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(query.where_sql);
+        }
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
         }
@@ -1216,6 +1234,10 @@ pub mod postgres {
 
     pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
         let mut sql = format!("SELECT * FROM {}.{}", quote_double(query.schema), quote_double(query.table));
+        if !query.where_sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(query.where_sql);
+        }
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_double(query.order_by), direction(query.order_dir)));
         }
@@ -1371,6 +1393,10 @@ pub mod mysql {
         // an unnamed schema is the database we are connected to, not a database called ""
         let schema = if query.schema.is_empty() { query.database } else { query.schema };
         let mut sql = format!("SELECT * FROM {}.{}", quote_backtick(schema), quote_backtick(query.table));
+        if !query.where_sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(query.where_sql);
+        }
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_backtick(query.order_by), direction(query.order_dir)));
         }
@@ -1623,6 +1649,10 @@ pub mod clickhouse {
 
     pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
         let mut sql = format!("SELECT * FROM {}.{}", quote_backtick(query.schema), quote_backtick(query.table));
+        if !query.where_sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(query.where_sql);
+        }
         if !query.order_by.is_empty() {
             sql.push_str(&format!(" ORDER BY {} {}", quote_backtick(query.order_by), direction(query.order_dir)));
         }
