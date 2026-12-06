@@ -100,6 +100,9 @@ fn field(connection: &Connection, key: &str) -> String {
         "http_dialect" => connection.http_dialect.clone(),
         "ssh_host" => connection.ssh_host.clone(),
         "ssh_user" => connection.ssh_user.clone(),
+        "tunnel_command" => connection.tunnel_command.clone(),
+        "tunnel_env" => connection.tunnel_env.clone(),
+        "ch_path" => connection.ch_path.clone(),
         _ => String::new(),
     }
 }
@@ -241,6 +244,20 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
         .map(|port| port.min(u16::MAX as u64) as u16)
         .or_else(|| existing.map(|c| c.ssh_port))
         .unwrap_or(0);
+    if is_file || is_url {
+        connection.tunnel_command.clear();
+        connection.tunnel_env.clear();
+        connection.tunnel_timeout = 25;
+    } else {
+        connection.tunnel_command = pick(body, existing, "tunnel_command");
+        connection.tunnel_env = pick(body, existing, "tunnel_env");
+        connection.tunnel_timeout = body
+            .get("tunnel_timeout")
+            .and_then(Value::as_i64)
+            .or_else(|| existing.map(|c| c.tunnel_timeout).filter(|timeout| *timeout > 0))
+            .unwrap_or(25)
+            .clamp(5, 120);
+    }
 
     if kind == "mcp" && connection.mcp_url.is_empty() {
         return Err(bad_request("MCP needs the server URL"));
@@ -301,6 +318,9 @@ pub fn public(connection: &Connection) -> Value {
         "ssh_host": connection.ssh_host,
         "ssh_port": connection.ssh_port,
         "ssh_user": connection.ssh_user,
+        "tunnel_command": connection.tunnel_command,
+        "tunnel_env": connection.tunnel_env,
+        "tunnel_timeout": connection.tunnel_timeout,
         "has_password": !connection.password_enc.is_empty() || connection.password.is_some(),
     })
 }
@@ -483,6 +503,35 @@ mod tests {
         let cleared = json!({"id": "c1", "ch_headers_clear": true});
         let prepared = prepare(Some(&saved), cleared.as_object().expect("object")).expect("prepared");
         assert_eq!(prepared.ch_headers.as_deref(), Some(""), "the clear checkbox removes the set");
+    }
+
+    #[test]
+    fn a_custom_tunnel_survives_a_save_and_a_partial_edit() {
+        let (_dir, mut store) = store();
+        let created = save(
+            &mut store,
+            &body(json!({
+                "name": "SSM", "kind": "postgres", "dbname": "app",
+                "host": "127.0.0.1", "port": 15432,
+                "tunnel_command": "aws ssm start-session --target i-123 --document-name AWS-StartPortForwardingSessionToRemoteHost",
+                "tunnel_env": "AWS_PROFILE=default\\nAWS_REGION=ap-southeast-1",
+                "tunnel_timeout": 40
+            })),
+        )
+        .expect("saved");
+        let id = created["id"].as_str().unwrap_or_default().to_string();
+        let stored = store.connection(&id).expect("stored");
+        assert!(stored.tunnel_command.contains("aws ssm start-session"));
+        assert_eq!(stored.tunnel_env, "AWS_PROFILE=default\\nAWS_REGION=ap-southeast-1");
+        assert_eq!(stored.tunnel_timeout, 40);
+        assert_eq!(public(&stored)["tunnel_command"], stored.tunnel_command);
+
+        // the edit form sends only the fields that changed; the tunnel must not vanish with them
+        save(&mut store, &body(json!({"id": id, "readonly": true}))).expect("partial save");
+        let stored = store.connection(&id).expect("still stored");
+        assert!(stored.tunnel_command.contains("aws ssm start-session"));
+        assert_eq!(stored.tunnel_env, "AWS_PROFILE=default\\nAWS_REGION=ap-southeast-1");
+        assert_eq!(stored.tunnel_timeout, 40);
     }
 
     #[test]

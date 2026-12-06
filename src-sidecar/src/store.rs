@@ -61,6 +61,9 @@ impl Connection {
             ssh_user: String::new(),
             ssh_password_enc: String::new(),
             ssh_password: None,
+            tunnel_command: String::new(),
+            tunnel_env: String::new(),
+            tunnel_timeout: 25,
             token: None,
             extra: Map::new(),
         }
@@ -147,6 +150,15 @@ pub struct Connection {
     /// Same contract as `password`: plain only when the file holds it unsealed, `_enc` otherwise.
     #[serde(default, skip_serializing)]
     pub ssh_password: Option<String>,
+    /// A command that opens `host:port` (SSM port forwarding, cloudflared, a bastion script, ...).
+    #[serde(default)]
+    pub tunnel_command: String,
+    /// KEY=VALUE per line, merged into the tunnel command's environment.
+    #[serde(default)]
+    pub tunnel_env: String,
+    /// How long to wait for a custom tunnel to start listening, in seconds.
+    #[serde(default)]
+    pub tunnel_timeout: i64,
     /// Not stored: filled in by `Store::connection` so engines never see a sealed secret.
     #[serde(skip)]
     pub token: Option<String>,
