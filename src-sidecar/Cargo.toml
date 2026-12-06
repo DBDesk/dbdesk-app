@@ -29,7 +29,7 @@ sha2 = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # B2/B3: the engines that speak something other than SQL over a socket
 mongodb = { version = "3", default-features = false, features = ["sync", "rustls-tls", "bson-2", "compat-3-3-0"] }
-redis = { version = "0.32", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }
+redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }
 scylla = "1"
 russh = { version = "0.65.4", default-features = false, features = ["ring"] }
 oracle = "0.6.3"
