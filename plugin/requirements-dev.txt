@@ -1,5 +1,5 @@
 -r requirements.txt
-fastapi>=0.165.0
+fastapi>=0.165.1
 cryptography>=50.0.2
 mongomock>=4.3.0
 fakeredis>=2.41.0
