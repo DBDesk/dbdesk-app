@@ -8178,7 +8178,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   }
 
   const openCellMenu = (rowIndex, columnIndex, value, rect) => {
-    const column = data && data.columns[columnIndex]
+    // The grid's index is the *display* order (column order + hidden columns), not the payload's order.
+    const column =
+      (orderedColumns && orderedColumns[columnIndex]) ||
+      (data && data.columns[columnIndex])
     if (!column) return
     setCellMenu({
       rowIndex,
@@ -8581,7 +8584,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       if (key) setRedisView(String(key))
       return
     }
-    const source = data && data.columns[columnIndex]
+    const source =
+      (orderedColumns && orderedColumns[columnIndex]) ||
+      (data && data.columns[columnIndex])
     const meta = columnsMeta.find((column) => column.name === (source && source.name))
     if (!meta) return
     setEditor({
@@ -8597,7 +8602,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
    *  in a real text field so part of the value can be selected and copied. */
   const openCell = (rowIndex, columnIndex, value, rect, hint) => {
     if (!data || !data.columns) return
-    const source = data.columns[columnIndex]
+    const source =
+      (orderedColumns && orderedColumns[columnIndex]) ||
+      data.columns[columnIndex]
     const meta = columnsMeta.find((column) => column.name === (source && source.name))
     if (!meta) return
     const writable = Boolean(active && !active.readonly && (active.writes_allowed ?? true))
