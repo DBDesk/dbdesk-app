@@ -146,8 +146,21 @@ pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
 /// Run an operator-supplied command (SSM port forwarding, cloudflared, a bastion script, ...) and wait for the
 /// connection's own `host:port` to accept. The command is the tunnel; keeping its child handle in the registry
 /// is what stops it from being reaped while the connection is in use.
+/// macOS text substitution can leave `“`/`”` in a saved command. A shell command containing JSON must use
+/// straight quotes; fix the saved value even when the person has not opened the form since updating.
+fn straight_quotes(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' | '\u{2032}' => '\'',
+            '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' | '\u{2033}' => '"',
+            other => other,
+        })
+        .collect()
+}
+
 pub async fn command(connection: &Connection) -> Result<Running, ApiError> {
-    let command = connection.tunnel_command.trim();
+    let command = straight_quotes(connection.tunnel_command.trim());
+    let command = command.as_str();
     if command.is_empty() {
         return Err(bad_request("the custom tunnel command is empty"));
     }
@@ -245,6 +258,16 @@ pub async fn reachable(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::straight_quotes;
+
+    #[test]
+    fn smart_quotes_in_a_tunnel_command_become_json_quotes() {
+        assert_eq!(
+            straight_quotes("--parameters '{\u{201c}host\u{201d}:[\u{201c}db\u{201d}]}'"),
+            "--parameters '{\"host\":[\"db\"]}'"
+        );
+    }
+
     #[test]
     fn a_forwarded_connection_answers_on_loopback_only() {
         // the bind address is the promise: a forward is never offered to the network
