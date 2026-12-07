@@ -103,6 +103,19 @@ fn field(connection: &Connection, key: &str) -> String {
         "tunnel_command" => connection.tunnel_command.clone(),
         "tunnel_env" => connection.tunnel_env.clone(),
         "ch_path" => connection.ch_path.clone(),
+        "encryption" => connection.encryption.clone(),
+        "ssh_key" => connection.ssh_key.clone(),
+        "mcp_server" => connection.mcp_server.clone(),
+        "http_method" => connection.http_method.clone(),
+        "http_sql_field" => connection.http_sql_field.clone(),
+        "http_body_mode" => connection.http_body_mode.clone(),
+        "http_headers" => connection.http_headers.clone(),
+        "flavor" => connection.flavor.clone(),
+        "decrypt_columns" => connection.decrypt_columns.clone(),
+        "decrypt_algo" => connection.decrypt_algo.clone(),
+        "display_tz" => connection.display_tz.clone(),
+        "storage_tz" => connection.storage_tz.clone(),
+        "auth_source" => connection.auth_source.clone(),
         _ => String::new(),
     }
 }
@@ -114,6 +127,7 @@ fn flag(body: &Map<String, Value>, existing: Option<&Connection>, key: &str) -> 
     match (existing, key) {
         (Some(connection), "readonly") => connection.readonly,
         (Some(connection), "production") => connection.production,
+        (Some(connection), "mongo_srv") => connection.mongo_srv,
         _ => false,
     }
 }
@@ -236,6 +250,76 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
     if let Some(headers) = connection.ch_headers.as_deref() {
         connection.ch_header_names = crate::store::header_names(headers);
     }
+    connection.encryption = pick(body, existing, "encryption");
+    connection.ai_schema = body
+        .get("ai_schema")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| existing.map(|connection| connection.ai_schema).unwrap_or(true));
+    connection.ai_query = body
+        .get("ai_query")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| existing.map(|connection| connection.ai_query).unwrap_or(true));
+    connection.mcp_server = pick(body, existing, "mcp_server");
+    connection.http_method = {
+        let method = pick(body, existing, "http_method").to_ascii_uppercase();
+        if method == "GET" { "GET".to_string() } else { "POST".to_string() }
+    };
+    connection.http_sql_field = {
+        let field = pick(body, existing, "http_sql_field");
+        if field.is_empty() { "sql".to_string() } else { field }
+    };
+    connection.http_body_mode = {
+        let mode = pick(body, existing, "http_body_mode").to_ascii_lowercase();
+        if mode == "raw" { "raw".to_string() } else { "json".to_string() }
+    };
+    connection.http_headers = pick(body, existing, "http_headers");
+    connection.http_timeout = body
+        .get("http_timeout")
+        .and_then(Value::as_i64)
+        .or_else(|| existing.map(|connection| connection.http_timeout).filter(|timeout| *timeout > 0))
+        .unwrap_or(30)
+        .clamp(5, 120);
+    connection.flavor = pick(body, existing, "flavor");
+    connection.decrypt_columns = pick(body, existing, "decrypt_columns").chars().take(1000).collect();
+    connection.decrypt_algo = {
+        let algo = pick(body, existing, "decrypt_algo").to_ascii_lowercase();
+        if matches!(algo.as_str(), "aes-256-gcm" | "aes-256-cbc") { algo } else { "auto".to_string() }
+    };
+    let decrypt_key = match body.get("decrypt_key") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => existing.and_then(|connection| connection.decrypt_key.clone()),
+    };
+    connection.decrypt_key = if flag(body, existing, "decrypt_key_clear") {
+        Some(String::new())
+    } else {
+        decrypt_key
+    };
+    connection.display_tz = pick(body, existing, "display_tz").chars().take(64).collect();
+    connection.storage_tz = {
+        let zone = pick(body, existing, "storage_tz").chars().take(64).collect::<String>();
+        if zone.is_empty() { "UTC".to_string() } else { zone }
+    };
+    connection.db_labels = match body.get("db_labels").and_then(Value::as_object) {
+        Some(labels) => labels
+            .iter()
+            .filter_map(|(name, value)| {
+                let value = value.as_str()?.trim();
+                (!value.is_empty()).then(|| (name.chars().take(128).collect(), value.chars().take(80).collect()))
+            })
+            .collect(),
+        None => existing.map(|connection| connection.db_labels.clone()).unwrap_or_default(),
+    };
+    connection.mongo_srv = flag(body, existing, "mongo_srv");
+    connection.auth_source = {
+        let source = pick(body, existing, "auth_source");
+        if source.is_empty() { "admin".to_string() } else { source }
+    };
+    connection.redis_db = body
+        .get("redis_db")
+        .and_then(Value::as_i64)
+        .or_else(|| existing.map(|connection| connection.redis_db))
+        .unwrap_or(0);
+    connection.ssh_key = if is_file || is_url { String::new() } else { pick(body, existing, "ssh_key") };
     connection.ssh_host = pick(body, existing, "ssh_host");
     connection.ssh_user = pick(body, existing, "ssh_user");
     connection.ssh_port = body
@@ -305,6 +389,26 @@ pub fn public(connection: &Connection) -> Value {
         "readonly": connection.readonly,
         "production": connection.production,
         "sslmode": connection.sslmode,
+        "encryption": connection.encryption,
+        "ai_schema": connection.ai_schema,
+        "ai_query": connection.ai_query,
+        "ssh_key": connection.ssh_key,
+        "mcp_server": connection.mcp_server,
+        "http_method": connection.http_method,
+        "http_sql_field": connection.http_sql_field,
+        "http_body_mode": connection.http_body_mode,
+        "http_headers": connection.http_headers,
+        "http_timeout": connection.http_timeout,
+        "flavor": connection.flavor,
+        "decrypt_columns": connection.decrypt_columns,
+        "decrypt_algo": connection.decrypt_algo,
+        "decrypt_key_set": !connection.decrypt_key_enc.is_empty() || connection.decrypt_key.is_some(),
+        "display_tz": connection.display_tz,
+        "storage_tz": connection.storage_tz,
+        "db_labels": connection.db_labels,
+        "mongo_srv": connection.mongo_srv,
+        "auth_source": connection.auth_source,
+        "redis_db": connection.redis_db,
         "ch_path": connection.ch_path,
         "ch_headers_set": !connection.ch_headers_enc.is_empty(),
         "ch_header_names": connection.ch_header_names,
@@ -516,6 +620,58 @@ mod tests {
         let cleared = json!({"id": "c1", "ch_headers_clear": true});
         let prepared = prepare(Some(&saved), cleared.as_object().expect("object")).expect("prepared");
         assert_eq!(prepared.ch_headers.as_deref(), Some(""), "the clear checkbox removes the set");
+    }
+
+    #[test]
+    fn every_connection_setting_survives_a_save_and_a_partial_edit() {
+        let (_dir, mut store) = store();
+        let created = save(
+            &mut store,
+            &body(json!({
+                "name": "Settings", "kind": "postgres", "dbname": "app",
+                "encryption": "require", "ai_schema": false, "ai_query": false,
+                "ssh_key": "~/.ssh/id_ed25519", "mcp_server": "portal",
+                "http_method": "GET", "http_sql_field": "q", "http_body_mode": "raw",
+                "http_headers": "CF-Access-Client-Id: id", "http_timeout": 45,
+                "flavor": "mariadb", "decrypt_columns": "card_no", "decrypt_key": "k3y",
+                "decrypt_algo": "aes-256-gcm", "display_tz": "Asia/Kuala_Lumpur",
+                "storage_tz": "UTC", "db_labels": {"app": "Production"},
+                "mongo_srv": true, "auth_source": "admin", "redis_db": 3
+            })),
+        )
+        .expect("saved");
+        let id = created["id"].as_str().unwrap_or_default().to_string();
+        let stored = store.connection(&id).expect("stored");
+        assert_eq!(stored.encryption, "require");
+        assert!(!stored.ai_schema);
+        assert!(!stored.ai_query);
+        assert_eq!(stored.ssh_key, "~/.ssh/id_ed25519");
+        assert_eq!(stored.mcp_server, "portal");
+        assert_eq!(stored.http_method, "GET");
+        assert_eq!(stored.http_sql_field, "q");
+        assert_eq!(stored.http_body_mode, "raw");
+        assert_eq!(stored.http_headers, "CF-Access-Client-Id: id");
+        assert_eq!(stored.http_timeout, 45);
+        assert_eq!(stored.flavor, "mariadb");
+        assert_eq!(stored.decrypt_columns, "card_no");
+        assert_eq!(stored.decrypt_key.as_deref(), Some("k3y"));
+        assert_eq!(stored.decrypt_algo, "aes-256-gcm");
+        assert_eq!(stored.display_tz, "Asia/Kuala_Lumpur");
+        assert_eq!(stored.db_labels.get("app").map(String::as_str), Some("Production"));
+        assert!(stored.mongo_srv);
+        assert_eq!(stored.redis_db, 3);
+        let edit = public(&stored);
+        assert_eq!(edit["ai_schema"], json!(false));
+        assert_eq!(edit["decrypt_key_set"], json!(true));
+        assert!(edit.get("decrypt_key").is_none(), "the key itself is not sent to the window");
+
+        // a partial save must keep the settings the form did not carry
+        save(&mut store, &body(json!({"id": id, "readonly": true}))).expect("partial");
+        let stored = store.connection(&id).expect("still stored");
+        assert!(!stored.ai_schema);
+        assert_eq!(stored.http_method, "GET");
+        assert_eq!(stored.decrypt_key.as_deref(), Some("k3y"));
+        assert_eq!(stored.db_labels.get("app").map(String::as_str), Some("Production"));
     }
 
     #[test]

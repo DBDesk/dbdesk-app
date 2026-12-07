@@ -4,6 +4,7 @@
 //! `$DBDESK_HOME/data/connections.json`, and the sealed secrets in it — AES-256-GCM, key in
 //! `data/vault.key`, `dbdesk` as associated data, `v1:` plus base64url(nonce ‖ ciphertext+tag).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -13,6 +14,31 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+
+fn default_true() -> bool {
+    true
+}
+fn default_post() -> String {
+    "POST".into()
+}
+fn default_sql() -> String {
+    "sql".into()
+}
+fn default_json() -> String {
+    "json".into()
+}
+fn default_30() -> i64 {
+    30
+}
+fn default_auto() -> String {
+    "auto".into()
+}
+fn default_utc() -> String {
+    "UTC".into()
+}
+fn default_admin() -> String {
+    "admin".into()
+}
 
 const AAD: &[u8] = b"dbdesk";
 const SECRET_FIELDS: [&str; 6] = [
@@ -61,6 +87,27 @@ impl Connection {
             ssh_user: String::new(),
             ssh_password_enc: String::new(),
             ssh_password: None,
+            encryption: String::new(),
+            ai_schema: true,
+            ai_query: true,
+            ssh_key: String::new(),
+            mcp_server: String::new(),
+            http_method: "POST".into(),
+            http_sql_field: "sql".into(),
+            http_body_mode: "json".into(),
+            http_headers: String::new(),
+            http_timeout: 30,
+            flavor: String::new(),
+            decrypt_columns: String::new(),
+            decrypt_key_enc: String::new(),
+            decrypt_key: None,
+            decrypt_algo: "auto".into(),
+            display_tz: String::new(),
+            storage_tz: "UTC".into(),
+            db_labels: BTreeMap::new(),
+            mongo_srv: false,
+            auth_source: "admin".into(),
+            redis_db: 0,
             tunnel_command: String::new(),
             tunnel_env: String::new(),
             tunnel_timeout: 25,
@@ -107,6 +154,48 @@ pub struct Connection {
     pub password: Option<String>,
     #[serde(default)]
     pub sslmode: String,
+    #[serde(default)]
+    pub encryption: String,
+    #[serde(default = "default_true")]
+    pub ai_schema: bool,
+    #[serde(default = "default_true")]
+    pub ai_query: bool,
+    #[serde(default)]
+    pub ssh_key: String,
+    #[serde(default)]
+    pub mcp_server: String,
+    #[serde(default = "default_post")]
+    pub http_method: String,
+    #[serde(default = "default_sql")]
+    pub http_sql_field: String,
+    #[serde(default = "default_json")]
+    pub http_body_mode: String,
+    #[serde(default)]
+    pub http_headers: String,
+    #[serde(default = "default_30")]
+    pub http_timeout: i64,
+    #[serde(default)]
+    pub flavor: String,
+    #[serde(default)]
+    pub decrypt_columns: String,
+    #[serde(default)]
+    pub decrypt_key_enc: String,
+    #[serde(default, skip_serializing)]
+    pub decrypt_key: Option<String>,
+    #[serde(default = "default_auto")]
+    pub decrypt_algo: String,
+    #[serde(default)]
+    pub display_tz: String,
+    #[serde(default = "default_utc")]
+    pub storage_tz: String,
+    #[serde(default)]
+    pub db_labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mongo_srv: bool,
+    #[serde(default = "default_admin")]
+    pub auth_source: String,
+    #[serde(default)]
+    pub redis_db: i64,
     /// The path of the ClickHouse HTTP endpoint; "/" unless it is mounted on a subpath.
     #[serde(default)]
     pub ch_path: String,
@@ -215,6 +304,9 @@ impl Store {
         if connection.ch_headers.is_none() && !connection.ch_headers_enc.is_empty() {
             connection.ch_headers = Some(self.decrypt(&connection.ch_headers_enc)?);
         }
+        if connection.decrypt_key.is_none() && !connection.decrypt_key_enc.is_empty() {
+            connection.decrypt_key = Some(self.decrypt(&connection.decrypt_key_enc)?);
+        }
         connection.token = self.token(&connection)?;
         // An MCP connection keeps its OAuth token in the token store (`mcp_tokens.json`), which is what
         // /api/mcp/authorize writes — not in the connection record. Reading only the record is why an *authorized*
@@ -254,11 +346,9 @@ impl Store {
 
     /// A gateway token, unsealed when the store holds one.
     pub fn token(&self, connection: &Connection) -> Result<Option<String>, String> {
-        let sealed = if !connection.mcp_token_enc.is_empty() {
-            &connection.mcp_token_enc
-        } else {
-            &connection.http_headers_enc
-        };
+        // `http_headers_enc` is a header block, not a bearer token; HTTP gateways authenticate through their
+        // headers. Only an MCP connection has an OAuth bearer token in this field.
+        let sealed = &connection.mcp_token_enc;
         if sealed.is_empty() {
             return Ok(None);
         }
@@ -290,6 +380,13 @@ impl Store {
                         String::new()
                     } else {
                         self.seal(&headers).unwrap_or_default()
+                    };
+                }
+                if let Some(key) = connection.decrypt_key.take() {
+                    connection.decrypt_key_enc = if key.trim().is_empty() {
+                        String::new()
+                    } else {
+                        self.seal(&key).unwrap_or_default()
                     };
                 }
                 connection.token = None;

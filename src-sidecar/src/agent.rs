@@ -57,6 +57,7 @@ pub fn scope(store: &Store, ids: Option<&Value>) -> Vec<Connection> {
         .all()
         .into_iter()
         .filter(|connection| sql_capable(connection))
+        .filter(|connection| connection.ai_schema)
         .filter(|connection| wanted.as_ref().map(|list| list.contains(&connection.id)).unwrap_or(true))
         .collect()
 }
@@ -256,6 +257,12 @@ struct Source {
 
 /// Run one source, wrapped so its own LIMIT cannot hide a truncation.
 async fn run_source(connection: &Connection, sql: &str) -> Result<Source, ApiError> {
+    if !connection.ai_query {
+        return Err(crate::bad_request(format!(
+            "{} is inspect-only: AI queries are turned off in its connection settings",
+            connection.name
+        )));
+    }
     let wrapped = format!("SELECT * FROM (\n{sql}\n) AS dbdesk_ai LIMIT {}", SOURCE_ROWS + 1);
     let mut readonly = connection.clone();
     readonly.readonly = true;

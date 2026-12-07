@@ -9,6 +9,7 @@
 //! so by name instead of returning an empty page.
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 mod ai;
 mod approvals;

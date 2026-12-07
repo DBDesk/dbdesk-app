@@ -419,20 +419,38 @@ async fn gateway_run(
         }
         Some(parsed)
     };
+    let http_headers = if connection.kind == "http" {
+        crate::gateway::header_pairs(&connection.http_headers)
+    } else {
+        Vec::new()
+    };
+    let method = if connection.kind == "http" && connection.http_method.eq_ignore_ascii_case("get") {
+        "GET"
+    } else {
+        "POST"
+    };
+    let body_mode = if connection.kind == "http" { connection.http_body_mode.as_str() } else { "json" };
+    let timeout = if connection.kind == "http" {
+        std::time::Duration::from_secs(connection.http_timeout.clamp(5, 120) as u64)
+    } else {
+        std::time::Duration::from_secs(60)
+    };
     let gateway = crate::gateway::Gateway {
         url,
         tool: if connection.mcp_tool.trim().is_empty() { "query" } else { &connection.mcp_tool },
         sql_argument: if connection.kind == "mcp" {
             if connection.mcp_sql_arg.trim().is_empty() { "sql" } else { &connection.mcp_sql_arg }
-        } else if connection.http_sql_arg.trim().is_empty() {
+        } else if connection.http_sql_field.trim().is_empty() {
             "sql"
         } else {
-            &connection.http_sql_arg
+            &connection.http_sql_field
         },
         extra: extra.as_ref(),
         token: connection.token.as_deref(),
-        headers: &[],
-        timeout: std::time::Duration::from_secs(60),
+        headers: &http_headers,
+        method,
+        body_mode,
+        timeout,
     };
     let value = if connection.kind == "mcp" {
         crate::gateway::mcp_query(&gateway, sql).await?
