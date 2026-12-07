@@ -17,6 +17,7 @@ mod cassandra;
 mod agent;
 mod connections;
 mod ddl;
+mod decrypt;
 mod engine;
 mod filters;
 mod mcp;
@@ -213,7 +214,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
     let offset = body.offset.unwrap_or(0).max(0);
     let started = Instant::now();
     let where_sql = filters::where_clause(filters::dialect_for(&connection), &body.filters)?;
-    let page = engine::rows(
+    let mut page = engine::rows(
         &connection,
         &RowQuery {
             database: &database,
@@ -224,9 +225,11 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
             order_by: &body.order_by,
             order_dir: &body.order_dir,
             where_sql: &where_sql,
+            filters: &body.filters,
         },
     )
     .await?;
+    decrypt::apply(&connection, &mut page);
     Ok(Json(json!({
         "columns": page.columns,
         "rows": page.rows,
@@ -544,7 +547,7 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
         .cloned()
         .unwrap_or_default();
     let where_sql = filters::where_clause(filters::dialect_for(&connection), &filters_value)?;
-    let page = engine::rows(
+    let mut page = engine::rows(
         &connection,
         &RowQuery {
             database: &database,
@@ -555,9 +558,11 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
             order_by,
             order_dir,
             where_sql: &where_sql,
+            filters: &filters_value,
         },
     )
     .await?;
+    decrypt::apply(&connection, &mut page);
     let truncated = page.rows.len() as i64 > limit;
     let rows: Vec<Vec<Value>> = page.rows.into_iter().take(limit as usize).collect();
     let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
@@ -1195,6 +1200,7 @@ async fn open_connection_tunnel(connection: &Connection) -> Result<tunnel::Runni
         port: if connection.ssh_port == 0 { 22 } else { connection.ssh_port },
         user: connection.ssh_user.clone(),
         password: connection.ssh_password.clone().unwrap_or_default(),
+        key_path: connection.ssh_key.clone(),
         target_host: connection.host.clone(),
         target_port: connection.port.clamp(1, 65_535) as u16,
     })
@@ -1405,7 +1411,7 @@ async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer:
     let connection = connectable(app, &query.connection_id).await?;
     let database = database_of(&connection, &query.database);
     let limit = query.limit.unwrap_or(10_000).clamp(1, 1_000_000);
-    let page = if query.sql.trim().is_empty() {
+    let mut page = if query.sql.trim().is_empty() {
         if query.table.is_empty() {
             return Err(bad_request("either sql or table is required"));
         }
@@ -1421,12 +1427,14 @@ async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer:
                 order_by: "",
                 order_dir: "",
                 where_sql: "",
+                filters: &[],
             },
         )
         .await?
     } else {
         engine::run(&connection, &database, query.sql.trim(), limit).await?
     };
+    decrypt::apply(&connection, &mut page);
     let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
     let body = match format {
         transfer::Format::Csv => transfer::to_csv(&names, &page.rows),
@@ -1557,7 +1565,8 @@ async fn run_query(State(app): State<App>, Json(body): Json<QueryBody>) -> Api<V
     let database = database_of(&connection, &body.database);
     let limit = body.limit.unwrap_or(1000).clamp(1, engine::MAX_ROWS);
     let started = Instant::now();
-    let page = engine::run(&connection, &database, &sql, limit).await?;
+    let mut page = engine::run(&connection, &database, &sql, limit).await?;
+    decrypt::apply(&connection, &mut page);
     let elapsed = started.elapsed().as_millis() as u64;
     // the history panel is built from what was actually run, not from what was typed and abandoned
     let _ = state::push_history(
@@ -1793,6 +1802,35 @@ async fn main() {
         tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         gate: server_mode::ServerMode::new(),
     };
+    // A custom tunnel is a child process. Tauri stops the sidecar with SIGTERM on quit; without this the SSM
+    // session outlives the app. Kill what we started, then let the process exit normally.
+    let shutdown = app.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut term = signal(SignalKind::terminate()).ok();
+            let mut int = signal(SignalKind::interrupt()).ok();
+            tokio::select! {
+                _ = async {
+                    if let Some(signal) = term.as_mut() { signal.recv().await; } else { std::future::pending::<()>().await; }
+                } => {}
+                _ = async {
+                    if let Some(signal) = int.as_mut() { signal.recv().await; } else { std::future::pending::<()>().await; }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        let mut tunnels = shutdown.tunnels.lock().await;
+        for running in tunnels.values_mut() {
+            if let Some(child) = running.child.as_mut() {
+                let _ = child.kill().await;
+            }
+        }
+    });
     let router = router(app);
     let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
     let address = std::net::SocketAddr::from((ip, port));

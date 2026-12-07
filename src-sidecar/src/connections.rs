@@ -426,6 +426,7 @@ pub fn public(connection: &Connection) -> Value {
         "tunnel_env": connection.tunnel_env,
         "tunnel_timeout": connection.tunnel_timeout,
         "has_password": !connection.password_enc.is_empty() || connection.password.is_some(),
+        "ssh_password_set": !connection.ssh_password_enc.is_empty() || connection.ssh_password.is_some(),
     })
 }
 

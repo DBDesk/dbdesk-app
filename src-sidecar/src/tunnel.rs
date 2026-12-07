@@ -25,10 +25,22 @@ pub struct Bastion {
     pub host: String,
     pub port: u16,
     pub user: String,
+    /// Empty when the connection uses a private key instead.
     pub password: String,
+    /// Path to an OpenSSH private key; empty when the connection uses a password.
+    pub key_path: String,
     /// From the *bastion's* point of view — not from here.
     pub target_host: String,
     pub target_port: u16,
+}
+
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{home}/{rest}");
+        }
+    }
+    path.to_string()
 }
 
 struct AcceptAll;
@@ -75,10 +87,23 @@ pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
     let mut handle = russh::client::connect(config, (bastion.host.clone(), bastion.port), AcceptAll)
         .await
         .map_err(|error| internal("SSH bastion", error))?;
-    let authenticated = handle
-        .authenticate_password(bastion.user.clone(), bastion.password.clone())
-        .await
-        .map_err(|error| internal("SSH bastion", error))?;
+    let authenticated = if !bastion.key_path.trim().is_empty() {
+        let path = expand_tilde(bastion.key_path.trim());
+        let key = russh::keys::load_secret_key(&path, None)
+            .map_err(|error| bad_request(format!("cannot read the SSH key {path}: {error}")))?;
+        handle
+            .authenticate_publickey(
+                bastion.user.clone(),
+                russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None),
+            )
+            .await
+            .map_err(|error| internal("SSH bastion", error))?
+    } else {
+        handle
+            .authenticate_password(bastion.user.clone(), bastion.password.clone())
+            .await
+            .map_err(|error| internal("SSH bastion", error))?
+    };
     if let russh::client::AuthResult::Failure { remaining_methods, .. } = authenticated {
         // say what the server would accept: "wrong password" and "public keys only" need different fixes
         return Err(bad_request(format!(
@@ -153,7 +178,8 @@ pub async fn command(connection: &Connection) -> Result<Running, ApiError> {
         .spawn()
         .map_err(|error| internal("tunnel command", error))?;
 
-    let seconds = connection.tunnel_timeout.clamp(5, 120) as u64;
+    // 5s was an old default and is too tight for a cold SSM session; keep a floor that gives the command time.
+    let seconds = connection.tunnel_timeout.max(20).min(120) as u64;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(status) = child.try_wait().map_err(|error| internal("tunnel command", error))? {

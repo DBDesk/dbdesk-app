@@ -17,7 +17,7 @@ UI = ROOT / "ui" / "src" / "plugin.js"
 STORE = ROOT / "src-sidecar" / "src" / "store.rs"
 
 # The form carries these to decide how to draw the header box; they are not stored connection fields.
-TRANSIENT = {"ch_headers_set", "ch_headers_clear"}
+TRANSIENT = {"ch_headers_set", "ch_headers_clear", "ssh_password_set"}
 
 
 def draft_fields() -> set[str]:

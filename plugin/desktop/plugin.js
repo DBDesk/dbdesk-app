@@ -5962,6 +5962,28 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     placeholder: 'root',
                     onChange: set('ssh_user')
                   }),
+                  jsx(Field, {
+                    label: 'SSH password',
+                    hint:
+                      draft.ssh_password_set
+                        ? 'Leave blank to keep the saved password.'
+                        : 'Used when no private key is set.',
+                    children: jsx(Input, {
+                      type: 'password',
+                      value: draft.ssh_password || '',
+                      placeholder: draft.ssh_password_set ? '••••••••' : '',
+                      onChange: set('ssh_password')
+                    })
+                  }),
+                  jsx(Field, {
+                    label: 'SSH private key (optional)',
+                    hint: 'Path to an OpenSSH key; it replaces the password when set.',
+                    children: jsx(Input, {
+                      value: draft.ssh_key || '',
+                      placeholder: '~/.ssh/id_ed25519',
+                      onChange: set('ssh_key')
+                    })
+                  }),
                   jsx('div', {
                     className: 'text-[10px] leading-4 text-(--ui-text-tertiary)',
                     children:
@@ -6279,6 +6301,8 @@ function emptyDraft() {
     ssh_user: '',
     ssh_port: 22,
     ssh_key: '',
+    ssh_password: '',
+    ssh_password_set: false,
     mcp_server: '',
     mcp_tool: 'query',
     mcp_sql_arg: 'sql',

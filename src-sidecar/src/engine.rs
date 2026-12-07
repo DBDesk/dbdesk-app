@@ -173,6 +173,8 @@ pub struct RowQuery<'a> {
     pub order_dir: &'a str,
     /// The grid's filters, already rendered for this dialect (empty means no WHERE).
     pub where_sql: &'a str,
+    /// The same filters in their original form, for engines that do not speak SQL.
+    pub filters: &'a [Value],
 }
 
 pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
@@ -184,11 +186,17 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         "duckdb" => duckdb_kind::rows(connection, query),
         "mssql" => mssql::rows(connection, query).await,
         "elasticsearch" => {
-            rest_http::elasticsearch::rows(&rest(connection)?, query.table, query.limit, query.offset).await
+            let filter = query
+                .filters
+                .iter()
+                .find_map(|item| item.get("raw").and_then(Value::as_str))
+                .unwrap_or("");
+            rest_http::elasticsearch::rows(&rest(connection)?, query.table, filter, query.limit, query.offset).await
         }
         "influxdb3" => rest_http::influx::rows(&rest(connection)?, query).await,
         "libsql" => rest_http::libsql::rows(&rest(connection)?, query).await,
         "mongodb" => {
+            let filter = crate::filters::mongo_filter(query.filters)?;
             nosql::mongo::rows(
                 &connection.host,
                 connection.port,
@@ -196,6 +204,7 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
                 connection.password.clone().unwrap_or_default().as_str(),
                 &connection.dbname,
                 query.table,
+                &filter,
                 query.limit,
                 query.offset,
                 20,
@@ -229,11 +238,13 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
             .await
         }
         "redis" => {
+            let pattern = crate::filters::redis_pattern(query.filters);
             nosql::redis_kind::rows(
                 &connection.host,
                 connection.port,
                 connection.password.clone().unwrap_or_default().as_str(),
                 query.schema,
+                &pattern,
                 query.limit,
                 query.offset,
                 20,

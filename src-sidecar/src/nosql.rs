@@ -137,16 +137,25 @@ pub mod mongo {
         password: &str,
         database: &str,
         collection: &str,
+        filter: &str,
         limit: i64,
         offset: i64,
         timeout: u64,
     ) -> Result<Page, ApiError> {
         let client = client(host, port, user, password, database, timeout).await?;
         let db = if database.is_empty() { "test" } else { database };
+        let filter_doc: Document = if filter.trim().is_empty() {
+            doc! {}
+        } else {
+            let value: Value = serde_json::from_str(filter)
+                .map_err(|_| bad_request("a MongoDB filter must be a JSON object"))?;
+            mongodb::bson::to_document(&value)
+                .map_err(|error| internal("MongoDB filter", error))?
+        };
         let mut cursor = client
             .database(db)
             .collection::<Document>(collection)
-            .find(doc! {})
+            .find(filter_doc)
             .skip(offset.max(0) as u64)
             .limit(limit + 1)
             .await
@@ -463,6 +472,7 @@ pub mod redis_kind {
         port: i64,
         password: &str,
         schema: &str,
+        pattern: &str,
         limit: i64,
         offset: i64,
         timeout: u64,
@@ -477,6 +487,8 @@ pub mod redis_kind {
         loop {
             let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
+                .arg("MATCH")
+                .arg(if pattern.trim().is_empty() { "*" } else { pattern })
                 .arg("COUNT")
                 .arg(500u64)
                 .query_async(&mut connection)
