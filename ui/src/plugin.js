@@ -4982,6 +4982,25 @@ function TablePlusImport({ onClose, onImported, onDone }) {
   })
 }
 
+// macOS text substitution turns `"` into `“`/`”` in ordinary text fields. A tunnel command is JSON inside a
+// shell command, and a smart quote makes the JSON invalid (`Invalid JSON: Unterminated string`). These fields
+// accept code, so their punctuation is straightened as it is typed or pasted; the attributes on the controls
+// also ask the webview not to substitute in the first place.
+const CODE_FIELDS = new Set([
+  'tunnel_command',
+  'tunnel_env',
+  'mcp_extra_args',
+  'http_headers',
+  'ch_headers',
+  'decrypt_columns'
+])
+
+function straightenPunctuation(value) {
+  return String(value)
+    .replace(/[\u2018\u2019\u201a\u201b\u2032]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
+}
+
 function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
@@ -5094,7 +5113,8 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   }
 
   const set = (key) => (event) => {
-    const value = event && event.target ? event.target.value : event
+    const raw = event && event.target ? event.target.value : event
+    const value = CODE_FIELDS.has(key) ? straightenPunctuation(raw) : raw
     onDraft({ ...draft, [key]: value })
   }
 
@@ -5444,11 +5464,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         children: jsx('textarea', {
                           value: draft.http_headers || '',
                           rows: 4,
+                          autoCorrect: 'off',
+                          autoCapitalize: 'off',
+                          spellCheck: false,
                           placeholder:
                             'CF-Access-Client-Id: xxx.access\nCF-Access-Client-Secret: yyy',
                           className:
                             'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
-                          onChange: (event) => onDraft({ ...draft, http_headers: event.target.value })
+                          onChange: set('http_headers')
                         })
                       }),
                       jsxs('div', {
@@ -5886,6 +5909,9 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         children: jsx('textarea', {
                           value: draft.ch_headers || '',
                           rows: 3,
+                          autoCorrect: 'off',
+                          autoCapitalize: 'off',
+                          spellCheck: false,
                           placeholder:
                             'CF-Access-Client-Id: ...\nCF-Access-Client-Secret: ...',
                           className:
@@ -5996,11 +6022,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     children: jsx('textarea', {
                       value: draft.tunnel_command || '',
                       rows: 3,
+                      autoCorrect: 'off',
+                      autoCapitalize: 'off',
+                      spellCheck: false,
                       placeholder:
                         'aws ssm start-session --target i-... --document-name AWS-StartPortForwardingSessionToRemoteHost ...',
                       className:
                         'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
-                      onChange: (event) => onDraft({ ...draft, tunnel_command: event.target.value })
+                      onChange: set('tunnel_command')
                     })
                   }),
                   jsx(Field, {
@@ -6009,11 +6038,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     children: jsx('textarea', {
                       value: draft.tunnel_env || '',
                       rows: 3,
+                      autoCorrect: 'off',
+                      autoCapitalize: 'off',
+                      spellCheck: false,
                       placeholder:
                         'AWS_PROFILE=default\nAWS_REGION=ap-southeast-1',
                       className:
                         'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
-                      onChange: (event) => onDraft({ ...draft, tunnel_env: event.target.value })
+                      onChange: set('tunnel_env')
                     })
                   }),
                   jsx(Field, {
@@ -10999,6 +11031,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                             ref: sqlRef,
                             value: sql,
                             spellCheck: false,
+                            autoCorrect: 'off',
+                            autoCapitalize: 'off',
                             onScroll: syncSqlScroll,
                             className:
                               'relative h-32 w-full resize-y rounded-[3px] border border-transparent bg-transparent p-2 font-mono text-[12px] leading-5 text-transparent caret-(--ui-text-primary) outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60',
@@ -11009,9 +11043,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                   ? 'GET user:1   ·   HGETALL user:2   ·   KEYS *   ·   SCAN 0 MATCH user:* COUNT 100'
                                   : 'select * from public.users limit 50;',
                             onChange: (event) => {
-                              setSql(event.target.value)
+                              const next = straightenPunctuation(event.target.value)
+                              setSql(next)
                               setAiSuggestion(null)
-                              updateSuggestions(event.target.value, event.target.selectionStart)
+                              updateSuggestions(next, event.target.selectionStart)
                             },
                             onClick: (event) =>
                               updateSuggestions(sql, event.currentTarget.selectionStart),
