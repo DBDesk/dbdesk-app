@@ -206,11 +206,15 @@ fn log_tail(path: &std::path::Path) -> String {
 }
 
 /// Read from a socket without consuming it: used by the check below, which only needs to know it answers.
-pub async fn reachable(port: u16) -> bool {
+pub async fn reachable_at(host: &str, port: u16) -> bool {
     matches!(
-        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(("127.0.0.1", port))).await,
+        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((host, port))).await,
         Ok(Ok(_))
     )
+}
+
+pub async fn reachable(port: u16) -> bool {
+    reachable_at("127.0.0.1", port).await
 }
 
 #[cfg(test)]

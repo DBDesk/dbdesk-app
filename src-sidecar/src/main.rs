@@ -1221,31 +1221,45 @@ async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Ap
 /// each start an SSM session for the same connection.
 static TUNNEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A registered tunnel is only reusable while something is still listening. An SSM session can end, a command
+/// can exit, or the port can be taken by a manual forward; without this check the app would keep a dead entry
+/// and never run the command again until it restarted.
+async fn live_tunnel(app: &App, id: &str, connection: &Connection) -> Option<(u16, bool)> {
+    let (port, via_loopback) = {
+        let tunnels = app.tunnels.lock().await;
+        tunnels.get(id).map(|running| (running.port, running.via_loopback))?
+    };
+    let host = if via_loopback || connection.host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        connection.host.trim()
+    };
+    if tunnel::reachable_at(host, port).await {
+        Some((port, via_loopback))
+    } else {
+        app.tunnels.lock().await.remove(id);
+        None
+    }
+}
+
 async fn with_tunnel(app: &App, id: &str, mut connection: Connection) -> Result<Connection, ApiError> {
     if matches!(connection.kind.as_str(), "mcp" | "http" | "sqlite" | "duckdb")
         || (connection.ssh_host.trim().is_empty() && connection.tunnel_command.trim().is_empty())
     {
         return Ok(connection);
     }
-    let current = {
-        let tunnels = app.tunnels.lock().await;
-        tunnels.get(id).map(|running| (running.port, running.via_loopback))
-    };
-    let (port, via_loopback) = match current {
+    let (port, via_loopback) = match live_tunnel(app, id, &connection).await {
         Some(info) => info,
         None => {
             let _guard = TUNNEL_LOCK.lock().await;
-            let current = {
-                let tunnels = app.tunnels.lock().await;
-                tunnels.get(id).map(|running| (running.port, running.via_loopback))
-            };
-            if let Some(info) = current {
-                info
-            } else {
-                let running = open_connection_tunnel(&connection).await?;
-                let info = (running.port, running.via_loopback);
-                app.tunnels.lock().await.insert(id.to_string(), running);
-                info
+            match live_tunnel(app, id, &connection).await {
+                Some(info) => info,
+                None => {
+                    let running = open_connection_tunnel(&connection).await?;
+                    let info = (running.port, running.via_loopback);
+                    app.tunnels.lock().await.insert(id.to_string(), running);
+                    info
+                }
             }
         }
     };
