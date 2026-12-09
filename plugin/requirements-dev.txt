@@ -1,5 +1,5 @@
 -r requirements.txt
 fastapi>=0.165.0
-cryptography>=50.0.2
+cryptography>=51.0.1
 mongomock>=4.3.0
 fakeredis>=2.41.0
