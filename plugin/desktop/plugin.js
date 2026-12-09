@@ -168,6 +168,50 @@ function tabForStorage(tab) {
   return { ...rest, query: null }
 }
 
+// Closing a tab is not the same as forgetting it. A table tab that carried a live filter is kept here, out of
+// the tab strip, so clicking the table again reopens with the same filter. An explicit Clear disables the
+// filters, which makes the state nothing worth remembering; closing afterwards forgets the entry.
+const REMEMBERED_KEEP = 24
+
+function filterHasContent(filter) {
+  if (!filter) return false
+  if (filter.mode === 'raw') return String(filter.raw || '').trim() !== ''
+  return (
+    ['isnull', 'notnull'].includes(filter.op) ||
+    String(filter.value === null || filter.value === undefined ? '' : filter.value) !== ''
+  )
+}
+
+function tabStateIsWorthRemembering(state) {
+  return Boolean(
+    state && Array.isArray(state.filters) && state.filters.some((filter) => filter.enabled !== false && filterHasContent(filter))
+  )
+}
+
+function rememberedTabState(connectionId, database, tabId) {
+  if (!connectionId || !tabId) return null
+  const scope = readTabStore()[tabScopeKey(connectionId, database)]
+  const entry = scope && scope.remembered && scope.remembered[tabId]
+  return entry && entry.state && tabStateIsWorthRemembering(entry.state) ? entry.state : null
+}
+
+function rememberClosedTab(connectionId, database, tabId, state) {
+  if (!connectionId || !tabId) return
+  const store = readTabStore()
+  const key = tabScopeKey(connectionId, database)
+  const scope = store[key] && typeof store[key] === 'object' ? store[key] : { tabs: [] }
+  const remembered =
+    scope.remembered && typeof scope.remembered === 'object' ? scope.remembered : {}
+  delete remembered[tabId]
+  if (tabStateIsWorthRemembering(state)) {
+    // Re-insert last: the newest entries are the ones the cap keeps.
+    remembered[tabId] = { state, savedAt: Date.now() }
+  }
+  scope.remembered = Object.fromEntries(Object.entries(remembered).slice(-REMEMBERED_KEEP))
+  store[key] = scope
+  writeTabStore(store)
+}
+
 let rest = null
 
 // The window's memory (zoom, last connection, open tabs) is owned by the shell, which persists it in the
@@ -8310,19 +8354,22 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     const existing = next.find((tab) => tab.id === id)
     const currentTab = next.find((tab) => tab.id === activeTabId)
     if (!existing) {
-      const fresh = state || {
+      // A tab closed with a live filter left its state behind: pick the table again and the filter comes back.
+      const remembered = state ? null : rememberedTabState(activeId, activeDb, id)
+      const restored = state || remembered
+      const fresh = restored || {
         filters: [],
         order: { by: '', dir: 'asc' },
         limit: DEFAULT_LIMIT,
         offset: 0,
         hidden: []
       }
-      if (currentTab && currentTab.type !== 'sql' && !currentTab.dirty && !state) {
+      if (currentTab && currentTab.type !== 'sql' && !currentTab.dirty && !restored) {
         next = next.map((tab) =>
           tab.id === activeTabId ? { id, type: 'table', schema, table, state: fresh, dirty: false } : tab
         )
       } else {
-        next = [...next, { id, type: 'table', schema, table, state: fresh, dirty: Boolean(state) }]
+        next = [...next, { id, type: 'table', schema, table, state: fresh, dirty: Boolean(restored) }]
       }
     } else if (state) {
       next = next.map((tab) => (tab.id === id ? { ...tab, state } : tab))
@@ -8397,7 +8444,12 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const closeTab = (id) => {
     const index = tabs.findIndex((tab) => tab.id === id)
     if (index === -1) return
+    const closing = tabs[index]
     const closingActive = id === activeTabId
+    // Closing the tab is not forgetting it: keep the filter it was showing so opening the table again restores it.
+    if (closing.type === 'table') {
+      rememberClosedTab(activeId, activeDb, id, closingActive ? currentViewState() : closing.state)
+    }
     let next = tabs
       .filter((tab) => tab.id !== id)
       .map((tab) => {
@@ -9124,8 +9176,38 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const filterValid = (filter) =>
     filterHasValue(filter) && filter.enabled !== false
 
-  const addFilterRow = () => {
+  const filterForColumn = (column, source) => {
+    const meta = columnsMeta.find((item) => item.name === column)
+    const allowed = filterOperatorOptions(meta && meta.type).map(([value]) => value)
+    let op = (source && source.op) || 'contains'
+    if (!allowed.includes(op)) op = allowed.includes('contains') ? 'contains' : 'eq'
+    return {
+      mode: 'column',
+      column,
+      op,
+      value: '',
+      insensitive: source ? source.insensitive !== false : true,
+      enabled: true
+    }
+  }
+
+  const addFilterRow = (source) => {
     markTabDirty()
+    // The + sits on the row the user was editing. A new row starts from that row's column and operator,
+    // not from Raw SQL; when there is no row yet, it follows the cell the user selected in the grid.
+    if (source && source.mode !== 'raw' && source.column) {
+      setFilters((current) => [...current, filterForColumn(source.column, source)])
+      return
+    }
+    if (source) {
+      setFilters((current) => [...current, { mode: 'raw', raw: '', enabled: true }])
+      return
+    }
+    const picked = selection && orderedColumns ? orderedColumns[selection.c0] : null
+    if (picked && picked.name) {
+      setFilters((current) => [...current, filterForColumn(picked.name, null)])
+      return
+    }
     setFilters((current) => [...current, { mode: 'raw', raw: '', enabled: true }])
   }
 
@@ -9595,7 +9677,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       return { ...stored, state: currentViewState() }
     })
     const store = readTabStore()
-    store[scopeFor(activeId, activeDb)] = {
+    const key = scopeFor(activeId, activeDb)
+    // Keep the closed-tab memory that lives beside the open tabs; this write is about the strip, not about it.
+    store[key] = {
+      ...(store[key] && typeof store[key] === 'object' ? store[key] : {}),
       tabs: snapshot.slice(-TABS_KEEP),
       activeTabId,
       savedAt: Date.now()
@@ -10618,7 +10703,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                       variant: 'ghost',
                                       size: 'icon-xs',
                                       title: 'Add filter',
-                                      onClick: addFilterRow,
+                                      onClick: () => addFilterRow(filter),
                                       children: jsx(Codicon, { name: 'add' })
                                     })
                                   ].flat()

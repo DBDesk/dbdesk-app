@@ -162,3 +162,66 @@ test('the legacy table CSV and Redis console routes are wired', async ({ page })
   const askResponse = await page.request.post('/api/ai/ask', { data: {} })
   expect(askResponse.status()).toBe(400)
 })
+
+test('settings is split into a searchable sidebar', async ({ page }) => {
+  await resetUi(page)
+  await page.goto('/')
+  await page.locator('button[title^="Settings"]').click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await expect(dialog.getByRole('heading', { name: 'Preferences' })).toBeVisible()
+  await expect(dialog.getByText('DB Desk for macOS')).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await expect(dialog.getByText('System follows the macOS Light/Dark setting.')).toBeVisible()
+  await expect(dialog.getByText('DB Desk for macOS')).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: 'MCP server', exact: true }).click()
+  await expect(dialog.getByText('Local agent access')).toBeVisible()
+
+  await dialog.getByPlaceholder('Search').fill('backup')
+  await expect(dialog.getByRole('button', { name: 'Backup & restore', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Appearance', exact: true })).toHaveCount(0)
+
+  await dialog.getByRole('button', { name: 'Back to app' }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
+test('a filter survives closing its tab, and Clear forgets it', async ({ page }) => {
+  await openPeople(page)
+  await page.locator('button[title="Filter rows"]').click()
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).selectOption('col:name')
+  await page.getByPlaceholder('value').fill('ali')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(2)
+
+  await page.getByRole('button', { name: 'Close tab' }).click()
+  await expect(page.locator('th[data-col="name"]')).toHaveCount(0)
+  await page.getByText('people', { exact: true }).first().click()
+  await expect(page.locator('th[data-col="name"]')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('tbody tr')).toHaveCount(2, { timeout: 15_000 })
+  await expect(page.locator('tbody')).not.toContainText('Siti')
+
+  // Clear is the explicit "forget this filter" action: closing after it must reopen blank.
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(4, { timeout: 15_000 })
+  await page.getByRole('button', { name: 'Close tab' }).click()
+  await page.getByText('people', { exact: true }).first().click()
+  await expect(page.locator('th[data-col="name"]')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('tbody tr')).toHaveCount(4, { timeout: 15_000 })
+})
+
+test('a new filter row starts from the column of the row you clicked', async ({ page }) => {
+  await openPeople(page)
+  await page.locator('button[title="Filter rows"]').click()
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).selectOption('col:id')
+  await page.getByTitle('Operator').selectOption('eq')
+  await page.getByPlaceholder('value').fill('1')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+
+  const columns = page.getByRole('combobox', { name: 'Filter column or raw SQL' })
+  await expect(columns).toHaveCount(1)
+  await page.getByTitle('Add filter').first().click()
+  await expect(columns).toHaveCount(2)
+  await expect(columns.nth(1)).toHaveValue('col:id')
+  await expect(page.getByTitle('Operator').nth(1)).toHaveValue('eq')
+})
