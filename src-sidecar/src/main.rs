@@ -13,6 +13,7 @@
 
 mod ai;
 mod approvals;
+mod bundle;
 mod cassandra;
 mod agent;
 mod connections;
@@ -341,6 +342,69 @@ async fn connection_password(State(app): State<App>, Path(id): Path<String>) -> 
     Ok(Json(json!({ "password": password })))
 }
 
+async fn connection_clone(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let mut list = app.store.all();
+    let Some(source) = list.iter().find(|connection| connection.id == id).cloned() else {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("connection '{id}' not found")));
+    };
+    let mut clone = source.clone();
+    clone.id = state::fresh_id("c");
+    clone.name = format!("{} (copy)", if source.name.is_empty() { "Connection" } else { &source.name })
+        .chars()
+        .take(120)
+        .collect();
+    list.push(clone.clone());
+    let mut store = app.store.snapshot();
+    store.save(list).map_err(bad_request)?;
+    app.store.reload();
+    Ok(Json(json!({ "connection": connections::public(&clone) })))
+}
+
+/// `POST /api/connections/export`: a portable bundle, optionally encrypted, with the passwords inside.
+async fn bundle_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let ids = body
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .filter(|id| !id.trim().is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let include = body.get("include_secrets").and_then(Value::as_bool).unwrap_or(false);
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    Ok(Json(bundle::export_connections(&app.store, &ids, include, passphrase)?))
+}
+
+async fn bundle_import(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let bundle = body.get("bundle").and_then(Value::as_str).unwrap_or("");
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    let preview = body.get("preview").and_then(Value::as_bool).unwrap_or(false);
+    let mut store = app.store.snapshot();
+    let answer = bundle::import_connections(&mut store, bundle, passphrase, preview)?;
+    app.store.reload();
+    Ok(Json(answer))
+}
+
+/// `POST /api/backup/export`: every connection, plus views and saved queries.
+async fn backup_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let include = body.get("include_secrets").and_then(Value::as_bool).unwrap_or(false);
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    Ok(Json(bundle::export_backup(&app.store, include, passphrase)?))
+}
+
+async fn backup_import(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let bundle = body.get("bundle").and_then(Value::as_str).unwrap_or("");
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    let preview = body.get("preview").and_then(Value::as_bool).unwrap_or(false);
+    let mut store = app.store.snapshot();
+    let answer = bundle::import_backup(&mut store, bundle, passphrase, preview)?;
+    app.store.reload();
+    Ok(Json(answer))
+}
+
 async fn connection_databases(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
     let connection = connectable(&app, &id).await?;
     let databases = connections::databases(&connection).await?;
@@ -590,6 +654,10 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
 
 async fn ai_agent(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
     Ok(Json(agent::run(&app.store, &app.store.data_dir(), &body, 6).await?))
+}
+
+async fn ai_setup(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    Ok(Json(ai::setup(&app.store, &app.store.data_dir(), &body).await?))
 }
 
 async fn ai_catalog(State(app): State<App>) -> Api<Value> {
@@ -1694,6 +1762,11 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/save", post(connection_save))
         .route("/api/connections/{id}", delete(connection_delete))
         .route("/api/connections/{id}/password", post(connection_password))
+        .route("/api/connections/{id}/clone", post(connection_clone))
+        .route("/api/connections/export", post(bundle_export))
+        .route("/api/connections/import", post(bundle_import))
+        .route("/api/backup/export", post(backup_export))
+        .route("/api/backup/import", post(backup_import))
         .route("/api/connections/test", post(connection_test))
         .route("/api/connections/{id}/databases", get(connection_databases))
         .route("/api/connections/{id}/activity", get(connection_activity))
@@ -1703,6 +1776,7 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/{id}/functions", get(connection_functions))
         .route("/api/connections/{id}/wp-info", get(connection_wp_info))
         .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/ai/setup", post(ai_setup))
         .route("/api/ai/complete", post(ai_complete))
         .route("/api/ai/agent", post(ai_agent))
         .route("/api/table/export", post(table_export))

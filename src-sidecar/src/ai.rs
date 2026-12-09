@@ -109,6 +109,25 @@ pub async fn complete(
     user: &str,
     timeout: Duration,
 ) -> Result<Completion, ApiError> {
+    complete_chat(
+        settings,
+        token,
+        vec![
+            json!({ "role": "system", "content": system }),
+            json!({ "role": "user", "content": user }),
+        ],
+        timeout,
+    )
+    .await
+}
+
+/// The same completion with a caller-built transcript: the setup assistant needs the conversation so far.
+pub async fn complete_chat(
+    settings: &AiSettings,
+    token: &str,
+    messages: Vec<Value>,
+    timeout: Duration,
+) -> Result<Completion, ApiError> {
     if token.trim().is_empty() {
         return Err(bad_request("AI is not configured: add an API key in AI settings"));
     }
@@ -123,10 +142,7 @@ pub async fn complete(
     let mut payload = json!({
         "model": settings.model,
         "temperature": 0,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
+        "messages": messages,
         "response_format": { "type": "json_object" },
     });
     let url = format!("{base}/chat/completions");
@@ -174,6 +190,149 @@ pub async fn complete(
             .to_string(),
         usage: envelope.get("usage").cloned().unwrap_or(Value::Null),
     })
+}
+
+/// The setup assistant's prompt. It may fill the form; it may never see or propose a secret.
+const SETUP_SYSTEM: &str = "You are DB Desk's connection setup assistant. Help the user fill a database \
+connection form. Reply with JSON only: {\"answer\": \"<short reply, ask a clarifying question if needed>\", \
+\"draft\": {<connection fields>}}. Allowed draft fields: kind (postgres, mysql, clickhouse, sqlite, http), name, \
+group, host, port, dbname, user, sslmode, ssh_host, ssh_user, ssh_port, tunnel_command, http_url, http_method, \
+http_dialect. NEVER include a password, token, cookie, header value, private key or secret in the answer or \
+draft; the user types secrets into the form. Omit unknown fields. Defaults: postgres 5432, mysql 3306, \
+clickhouse 8123; use ssh_* only when the user mentions a tunnel/bastion.";
+
+const SETUP_FIELDS: &[&str] = &[
+    "kind", "name", "group", "host", "port", "dbname", "user", "sslmode", "ssh_host", "ssh_user", "ssh_port",
+    "tunnel_command", "http_url", "http_method", "http_dialect", "mcp_url", "mcp_tool",
+];
+
+const SETUP_KINDS: &[&str] = &["postgres", "mysql", "clickhouse", "sqlite", "http"];
+
+const SECRET_HINTS: &[&str] = &["pass", "secret", "token", "key", "cookie", "auth", "header", "env"];
+
+/// Keep only form fields, and only the ones that are not secrets. Numbers become numbers, strings are capped.
+pub fn sanitize_setup(value: Option<&Value>) -> Value {
+    let Some(object) = value.and_then(Value::as_object) else { return json!({}) };
+    let mut draft = serde_json::Map::new();
+    for (name, item) in object {
+        let lowered = name.to_ascii_lowercase();
+        if !SETUP_FIELDS.contains(&name.as_str()) || SECRET_HINTS.iter().any(|hint| lowered.contains(hint)) {
+            continue;
+        }
+        match name.as_str() {
+            "kind" => {
+                let kind = item.as_str().unwrap_or("").to_ascii_lowercase();
+                if SETUP_KINDS.contains(&kind.as_str()) {
+                    draft.insert(name.clone(), json!(kind));
+                }
+            }
+            "port" | "ssh_port" => {
+                let number = item
+                    .as_i64()
+                    .or_else(|| item.as_str().and_then(|text| text.trim().parse().ok()));
+                if let Some(number) = number {
+                    draft.insert(name.clone(), json!(number));
+                }
+            }
+            _ => {
+                let text = match item {
+                    Value::String(text) if !text.is_empty() => text.chars().take(200).collect::<String>(),
+                    Value::Number(number) => number.to_string(),
+                    Value::Bool(flag) => flag.to_string(),
+                    _ => continue,
+                };
+                draft.insert(name.clone(), json!(text));
+            }
+        }
+    }
+    Value::Object(draft)
+}
+
+/// JSON as the model sent it: bare, fenced, or wrapped in prose. A non-object or unparseable answer is a 502.
+pub fn extract_json(text: &str) -> Result<Value, ApiError> {
+    let mut cleaned = text.trim().to_string();
+    if let Some(rest) = cleaned.strip_prefix("```") {
+        // a fence may name its language (```json) and may or may not put a newline after it
+        let rest = rest.trim_start_matches(|character: char| character.is_ascii_alphanumeric());
+        cleaned = rest.trim_start().trim_end_matches('`').trim().to_string();
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(&cleaned) {
+        return Ok(if value.is_object() { value } else { json!({}) });
+    }
+    let start = cleaned.find('{');
+    let end = cleaned.rfind('}');
+    let (Some(start), Some(end)) = (start, end) else {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "the AI did not return JSON".to_string(),
+        ));
+    };
+    if end <= start {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "the AI returned invalid JSON".to_string(),
+        ));
+    }
+    match serde_json::from_str::<Value>(&cleaned[start..=end]) {
+        Ok(value) if value.is_object() => Ok(value),
+        _ => Err(ApiError(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "the AI returned invalid JSON".to_string(),
+        )),
+    }
+}
+
+/// `POST /api/ai/setup`: a question and the last few messages in, an answer and a safe draft out.
+pub async fn setup(store: &Store, data_dir: &std::path::Path, body: &Value) -> Result<Value, ApiError> {
+    let question = body
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(1200)
+        .collect::<String>();
+    if question.is_empty() {
+        return Err(bad_request("question is required"));
+    }
+    let settings = load(data_dir);
+    let token = key(store, &settings)?;
+    let mut messages = vec![json!({ "role": "system", "content": SETUP_SYSTEM })];
+    if let Some(history) = body.get("history").and_then(Value::as_array) {
+        let start = history.len().saturating_sub(12);
+        for item in &history[start..] {
+            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
+            let content = item
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(4000)
+                .collect::<String>();
+            if matches!(role, "user" | "assistant") && !content.trim().is_empty() {
+                messages.push(json!({ "role": role, "content": content }));
+            }
+        }
+    }
+    messages.push(json!({ "role": "user", "content": question }));
+    let completion = complete_chat(&settings, &token, messages, Duration::from_secs(60)).await?;
+    let parsed = extract_json(&completion.text)?;
+    let answer = parsed
+        .get("answer")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(2000)
+        .collect::<String>();
+    let draft = sanitize_setup(parsed.get("draft"));
+    if answer.is_empty() && draft.as_object().map(|object| object.is_empty()).unwrap_or(true) {
+        return Err(ApiError(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "the AI returned no setup suggestion".to_string(),
+        ));
+    }
+    Ok(json!({ "answer": answer, "draft": draft }))
 }
 
 /// The model's answer as SQL: it may return bare SQL, or the JSON it was asked for.
@@ -252,6 +411,51 @@ mod tests {
         assert!(settings.api_key_enc.is_empty());
         assert!(settings.ai_complete);
     }
+
+    #[test]
+    fn the_setup_draft_never_carries_a_secret() {
+        let draft = sanitize_setup(Some(&json!({
+            "kind": "POSTGRES",
+            "name": "  ",
+            "host": "db.example.com",
+            "port": "5432",
+            "ssh_port": 2222,
+            "user": "ali",
+            "password": "hunter2",
+            "ssl_key": "/tmp/key",
+            "http_headers": "Authorization: Bearer x",
+            "tunnel_env": "TOKEN=secret",
+            "tunnel_command": "cloudflared access tcp",
+        })));
+        assert_eq!(draft["kind"], json!("postgres"), "the kind is normalised");
+        assert_eq!(draft["port"], json!(5432), "a numeric string becomes a number");
+        assert_eq!(draft["ssh_port"], json!(2222));
+        assert_eq!(draft["tunnel_command"], json!("cloudflared access tcp"));
+        for secret in ["password", "ssl_key", "http_headers", "tunnel_env"] {
+            assert!(draft.get(secret).is_none(), "{secret} must not reach the form");
+        }
+        assert_eq!(draft["name"], json!("  "), "only the form's own rules trim text");
+    }
+
+    #[test]
+    fn an_unknown_kind_is_dropped_from_the_draft() {
+        let draft = sanitize_setup(Some(&json!({ "kind": "mongodb" })));
+        assert!(draft.get("kind").is_none(), "the setup form offers the kinds the assistant may pick");
+    }
+
+    #[test]
+    fn setup_json_is_found_in_a_fence_or_in_prose() {
+        let fenced = extract_json("\u{60}\u{60}\u{60}json\n{\"answer\":\"ok\",\"draft\":{\"host\":\"db\"}}\n\u{60}\u{60}\u{60}").expect("fenced");
+        assert_eq!(fenced["answer"], json!("ok"));
+        let prose = extract_json("Here you go: {\"answer\":\"ok\"} — hope it helps").expect("prose");
+        assert_eq!(prose["answer"], json!("ok"));
+    }
+
+    #[test]
+    fn a_reply_that_is_not_json_is_a_502() {
+        let error = extract_json("I cannot help with that").expect_err("refuses");
+        assert_eq!(error.0, axum::http::StatusCode::BAD_GATEWAY);
+    }
 }
 
 /// A whole conversation, for the agent loop that has to see its own previous actions.
@@ -261,57 +465,7 @@ pub async fn chat(
     messages: &[Value],
     timeout: Duration,
 ) -> Result<String, ApiError> {
-    if token.trim().is_empty() {
-        return Err(bad_request("AI is not configured: add an API key in AI settings"));
-    }
-    let base = settings.base_url.trim().trim_end_matches('/').to_string();
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
-        return Err(bad_request("the AI base URL must start with http:// or https://"));
-    }
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|error| internal("AI", error))?;
-    let url = format!("{base}/chat/completions");
-    let mut payload = json!({
-        "model": settings.model,
-        "temperature": 0,
-        "messages": messages,
-        "response_format": { "type": "json_object" },
-    });
-    let mut response = client
-        .post(&url)
-        .bearer_auth(token)
-        .json(&payload)
-        .send()
+    complete_chat(settings, token, messages.to_vec(), timeout)
         .await
-        .map_err(|error| internal("AI", error))?;
-    let mut status = response.status();
-    let mut text = response.text().await.map_err(|error| internal("AI", error))?;
-    if !status.is_success() {
-        // not every OpenAI-compatible server knows `response_format`
-        if let Some(object) = payload.as_object_mut() {
-            object.remove("response_format");
-        }
-        response = client
-            .post(&url)
-            .bearer_auth(token)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|error| internal("AI", error))?;
-        status = response.status();
-        text = response.text().await.map_err(|error| internal("AI", error))?;
-    }
-    if !status.is_success() {
-        let first = text.lines().next().unwrap_or("").chars().take(300).collect::<String>();
-        return Err(bad_request(format!("AI provider answered {status}: {first}")));
-    }
-    let envelope: Value = serde_json::from_str(&text)
-        .map_err(|_| bad_request("the AI provider answered something that is not JSON"))?;
-    Ok(envelope
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string())
+        .map(|completion| completion.text)
 }

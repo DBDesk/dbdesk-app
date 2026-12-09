@@ -362,6 +362,20 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
             .clamp(5, 120);
     }
 
+    // These fields become argv for ssh/psql/mysql. A value that starts with '-' would be read as a flag, and a
+    // restored bundle is exactly how such a value arrives.
+    for (value, label) in [
+        (&connection.host, "Host"),
+        (&connection.user, "User"),
+        (&connection.ssh_host, "SSH host"),
+        (&connection.ssh_user, "SSH user"),
+        (&connection.ssh_key, "SSH key path"),
+    ] {
+        if value.starts_with('-') {
+            return Err(bad_request(format!("{label} cannot start with '-'")));
+        }
+    }
+
     if kind == "mcp" && connection.mcp_url.is_empty() {
         return Err(bad_request("MCP needs the server URL"));
     }
@@ -736,5 +750,22 @@ mod tests {
         let prepared = prepare(None, json!({"kind": "clickhouse", "dbname": "chip", "ch_path": "clickhouse"}).as_object().expect("object"))
             .expect("prepared");
         assert_eq!(prepared.ch_path, "/clickhouse");
+    }
+
+    #[test]
+    fn a_field_that_would_be_read_as_a_flag_is_refused() {
+        // A restored bundle is how a hostile value arrives, and these fields end up as argv for ssh/psql/mysql.
+        for (key, value) in [
+            ("host", "-oProxyCommand=touch /tmp/pwned"),
+            ("user", "-Uroot"),
+            ("ssh_host", "-oProxyCommand=id"),
+            ("ssh_user", "-lroot"),
+            ("ssh_key", "-ikey"),
+        ] {
+            let mut draft = json!({"kind": "postgres", "dbname": "demo"});
+            draft[key] = json!(value);
+            let error = prepare(None, draft.as_object().expect("object")).expect_err("refused");
+            assert!(error.1.contains("cannot start with '-'"), "{key}: {}", error.1);
+        }
     }
 }

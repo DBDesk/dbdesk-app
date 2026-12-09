@@ -94,3 +94,43 @@ test('typing smart quotes in a tunnel command stores straight quotes', async ({ 
   await command.fill(`--parameters '{\u201chost\u201d:[\u201cdb\u201d],\u201cportNumber\u201d:[\u201c5432\u201d]}'`)
   await expect(command).toHaveValue(`--parameters '{"host":["db"],"portNumber":["5432"]}'`)
 })
+
+test('a connection bundle exports and imports, and clone gets its own id', async ({ page }) => {
+  await resetUi(page)
+  const before = await (await page.request.get('/api/connections')).json()
+  const originalIds = before.connections.map((connection) => connection.id)
+
+  const exported = await page.request.post('/api/connections/export', {
+    data: { include_secrets: false }
+  })
+  expect(exported.ok()).toBeTruthy()
+  const bundle = (await exported.json()).bundle
+  expect(JSON.parse(bundle).format).toBe('dbdesk.connections')
+
+  const preview = await page.request.post('/api/connections/import', {
+    data: { bundle, preview: true }
+  })
+  expect(preview.ok()).toBeTruthy()
+  expect((await preview.json()).count).toBe(originalIds.length)
+
+  const imported = await page.request.post('/api/connections/import', { data: { bundle } })
+  expect(imported.ok()).toBeTruthy()
+  expect((await imported.json()).added).toBe(originalIds.length)
+
+  const after = await (await page.request.get('/api/connections')).json()
+  const extras = after.connections.filter((connection) => !originalIds.includes(connection.id))
+  expect(extras).toHaveLength(originalIds.length)
+
+  const clonedResponse = await page.request.post(`/api/connections/${originalIds[0]}/clone`)
+  expect(clonedResponse.ok()).toBeTruthy()
+  const cloned = (await clonedResponse.json()).connection
+  expect(cloned.id).not.toBe(originalIds[0])
+  expect(cloned.name).toContain('(copy)')
+
+  for (const connection of extras) {
+    await page.request.delete(`/api/connections/${connection.id}`)
+  }
+  await page.request.delete(`/api/connections/${cloned.id}`)
+  const final = await (await page.request.get('/api/connections')).json()
+  expect(final.connections.map((connection) => connection.id).sort()).toEqual(originalIds.slice().sort())
+})
