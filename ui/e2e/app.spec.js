@@ -7,7 +7,8 @@ async function resetUi(page) {
     data: {
       'dbdesk.tabs.v1': '{}',
       'dbdesk.openConnections': '[]',
-      'dbdesk.activeConnection': ''
+      'dbdesk.activeConnection': '',
+      'dbdesk.filterApply': 'one'
     }
   })
 }
@@ -224,4 +225,65 @@ test('a new filter row starts from the column of the row you clicked', async ({ 
   await expect(columns).toHaveCount(2)
   await expect(columns.nth(1)).toHaveValue('col:id')
   await expect(page.getByTitle('Operator').nth(1)).toHaveValue('eq')
+})
+
+test('Enter on one filter row applies only that row, and Apply all applies every row', async ({ page }) => {
+  await openPeople(page)
+  await page.locator('button[title="Filter rows"]').click()
+
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).selectOption('col:id')
+  await page.getByTitle('Operator').selectOption('eq')
+  await page.getByPlaceholder('value').fill('1')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+
+  await page.getByTitle('Add filter').first().click()
+  const columns = page.getByRole('combobox', { name: 'Filter column or raw SQL' })
+  await columns.nth(1).selectOption('col:name')
+  await page.getByTitle('Operator').nth(1).selectOption('contains')
+  await page.getByPlaceholder('value').nth(1).fill('ali')
+  await page.getByPlaceholder('value').nth(1).press('Enter')
+
+  await expect(page.getByText('1 active')).toBeVisible()
+  await expect(page.locator('[data-filter-active="true"]')).toHaveCount(1)
+  const checkboxes = page.getByTitle('Include this filter in WHERE')
+  await expect(checkboxes.nth(0)).not.toBeChecked()
+  await expect(checkboxes.nth(1)).toBeChecked()
+  // Only the name row is in the WHERE: Ali and Alina, not just id = 1.
+  await expect(page.locator('tbody tr')).toHaveCount(2)
+
+  await page.getByRole('button', { name: 'Apply all' }).click()
+  await expect(page.getByText('2 active')).toBeVisible()
+  await expect(page.locator('[data-filter-active="true"]')).toHaveCount(2)
+  await expect(checkboxes.nth(0)).toBeChecked()
+  await expect(checkboxes.nth(1)).toBeChecked()
+  // Both rows now: id = 1 AND name contains ali.
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(page.locator('tbody')).toContainText('Ali')
+})
+
+test('the filter Enter default can be changed to apply every row', async ({ page }) => {
+  await openPeople(page)
+  await page.locator('button[title="Filter rows"]').click()
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).selectOption('col:name')
+  await page.getByPlaceholder('value').fill('ali')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+  await page.getByTitle('Add filter').first().click()
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).nth(1).selectOption('col:id')
+  await page.getByTitle('Operator').nth(1).selectOption('eq')
+  await page.getByPlaceholder('value').nth(1).fill('1')
+
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  await expect(page.getByText('0 active')).toBeVisible()
+
+  await page.locator('button[title^="Settings"]').click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await dialog.getByLabel('Filter apply behaviour').selectOption('all')
+  await dialog.getByRole('button', { name: 'Back to app' }).click()
+
+  await page.getByPlaceholder('value').nth(1).press('Enter')
+  await expect(page.getByText('2 active')).toBeVisible()
+  const checkboxes = page.getByTitle('Include this filter in WHERE')
+  await expect(checkboxes.nth(0)).toBeChecked()
+  await expect(checkboxes.nth(1)).toBeChecked()
 })

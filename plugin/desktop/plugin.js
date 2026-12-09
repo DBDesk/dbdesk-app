@@ -241,8 +241,8 @@ const uiStore = {
     }
   }
 }
-const uiGet = (key) => uiStore.get(key)
-const uiSet = (key, value) => uiStore.set(key, value)
+export const uiGet = (key) => uiStore.get(key)
+export const uiSet = (key, value) => uiStore.set(key, value)
 
 
 // Was the app waiting on something? Answered by a counter around every request to the sidecar, not by
@@ -9377,9 +9377,16 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   }
 
   const applyFilter = (index) => {
+    // Enter (or Apply) on one row applies that row alone by default: the other rows are switched off, not
+    // silently kept in the WHERE. "Apply all" is the explicit way to turn every row on, and Preferences can
+    // make Enter behave that way too.
+    if (!filterHasValue(filters[index])) return
+    const applyAll = uiGet('dbdesk.filterApply') === 'all'
     markTabDirty()
     setFilters((current) =>
-      current.map((row, i) => (i === index ? { ...row, enabled: true } : row))
+      current.map((row, i) =>
+        applyAll ? { ...row, enabled: true } : { ...row, enabled: i === index }
+      )
     )
     setOffset(0)
     setFilterRevision((value) => value + 1)
@@ -10573,7 +10580,13 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                   'div',
                                   {
                                     key: `filter-row-${index}`,
-                                    className: 'flex items-center gap-1.5',
+                                    'data-filter-active': filterValid(filter) ? 'true' : 'false',
+                                    className: cn(
+                                      'flex items-center gap-1.5 rounded-[4px] px-1 py-0.5 transition-colors',
+                                      filterValid(filter)
+                                        ? 'bg-primary/5 ring-1 ring-primary/30'
+                                        : ''
+                                    ),
                                     children: [
                                     jsx('input', {
                                       key: 'on',

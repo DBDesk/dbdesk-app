@@ -7,6 +7,7 @@ import { chord } from './platform.js'
 import { useDialogFocus } from './dialog-focus.js'
 import { HOMEPAGE_URL, REPO_URL, openExternal } from './open-link.js'
 import { autoUpdateEnabled, setAutoUpdateEnabled } from './updates.js'
+import { uiGet, uiSet } from './plugin.js'
 
 const SETTINGS_PAGES = [
   {
@@ -163,11 +164,23 @@ export default function SettingsDialog({ open, onClose, version }) {
   const [diagBusy, setDiagBusy] = useState(false)
   const [page, setPage] = useState('general')
   const [search, setSearch] = useState('')
+  const [filterApply, setFilterApply] = useState(() => {
+    try {
+      return uiGet('dbdesk.filterApply') === 'all' ? 'all' : 'one'
+    } catch {
+      return 'one'
+    }
+  })
 
   useEffect(() => {
     if (!open) return
     setPage('general')
     setSearch('')
+    try {
+      setFilterApply(uiGet('dbdesk.filterApply') === 'all' ? 'all' : 'one')
+    } catch {
+      setFilterApply('one')
+    }
     setAiMessage('')
     setModels([])
     setCustomModel(false)
@@ -494,6 +507,15 @@ export default function SettingsDialog({ open, onClose, version }) {
     rest('/prefs', { method: 'POST', body: { notifications: checked } }).catch(() => {})
   }
 
+  const changeFilterApply = (value) => {
+    setFilterApply(value)
+    try {
+      uiSet('dbdesk.filterApply', value)
+    } catch {
+      /* private mode */
+    }
+  }
+
   const query = search.trim().toLowerCase()
   const visiblePages = SETTINGS_PAGES.filter(
     (entry) => !query || `${entry.label} ${entry.keywords}`.toLowerCase().includes(query)
@@ -638,6 +660,20 @@ export default function SettingsDialog({ open, onClose, version }) {
                         {queryTimeout === 0 ? 'seconds · no limit' : 'seconds'}
                       </span>
                     </div>
+                  </Row>
+                  <Row
+                    label="Applying a filter"
+                    hint="Enter or Apply on one row makes only that filter active. Apply all still turns every row on."
+                  >
+                    <select
+                      aria-label="Filter apply behaviour"
+                      value={filterApply}
+                      onChange={(event) => changeFilterApply(event.target.value)}
+                      className="h-8 rounded-[5px] border border-(--ui-stroke-secondary) bg-background px-2 text-[11.5px] outline-none focus:border-primary/60"
+                    >
+                      <option value="one">Only that filter</option>
+                      <option value="all">All filters</option>
+                    </select>
                   </Row>
                 </Section>
               ) : null}
