@@ -288,10 +288,7 @@ fn valid_access_token(store: &Store, data_dir: &std::path::Path, url: &str) -> R
     };
     let expires_at = entry.get("expires_at").and_then(Value::as_i64).unwrap_or(0);
     if expires_at > crate::approvals::epoch() as i64 + 60 {
-        return store
-            .decrypt(sealed)
-            .map(Some)
-            .map_err(|error| internal("MCP vault", error));
+        return Ok(store.decrypt(sealed).ok().filter(|token| !token.is_empty()));
     }
     Ok(None)
 }
@@ -317,7 +314,9 @@ pub async fn access_token(store: &Store, data_dir: &std::path::Path, url: &str) 
     let Some(refresh_enc) = entry.get("refresh_enc").and_then(Value::as_str) else {
         return Err(expired_authorization());
     };
-    let refresh = store.decrypt(refresh_enc).map_err(|error| internal("MCP vault", error))?;
+    let Ok(refresh) = store.decrypt(refresh_enc) else {
+        return Err(expired_authorization());
+    };
     let token_endpoint = entry.get("token_endpoint").and_then(Value::as_str).unwrap_or("");
     let client_id = entry.get("client_id").and_then(Value::as_str).unwrap_or("");
     let resource = entry.get("resource").and_then(Value::as_str).unwrap_or(url);

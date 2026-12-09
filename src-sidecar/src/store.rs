@@ -301,20 +301,24 @@ impl Store {
             .find(|connection| connection.id == id)
             .cloned()
             .ok_or_else(|| format!("no connection with id {id}"))?;
+        // A sealed value that cannot be opened is treated as absent, exactly like the Python build's decrypt:
+        // a fresh install with a restored connections file but no matching vault.key should open the app and
+        // ask for the password again, not fail every request with a vault error.
         if connection.password.is_none() && !connection.password_enc.is_empty() {
-            connection.password = Some(self.decrypt(&connection.password_enc)?);
+            connection.password = self.decrypt(&connection.password_enc).ok().filter(|value| !value.is_empty());
         }
         if connection.ssh_password.is_none() && !connection.ssh_password_enc.is_empty() {
-            connection.ssh_password = Some(self.decrypt(&connection.ssh_password_enc)?);
+            connection.ssh_password = self.decrypt(&connection.ssh_password_enc).ok().filter(|value| !value.is_empty());
         }
         if connection.ssh_key_passphrase.is_none() && !connection.ssh_key_passphrase_enc.is_empty() {
-            connection.ssh_key_passphrase = Some(self.decrypt(&connection.ssh_key_passphrase_enc)?);
+            connection.ssh_key_passphrase =
+                self.decrypt(&connection.ssh_key_passphrase_enc).ok().filter(|value| !value.is_empty());
         }
         if connection.ch_headers.is_none() && !connection.ch_headers_enc.is_empty() {
-            connection.ch_headers = Some(self.decrypt(&connection.ch_headers_enc)?);
+            connection.ch_headers = self.decrypt(&connection.ch_headers_enc).ok().filter(|value| !value.is_empty());
         }
         if connection.decrypt_key.is_none() && !connection.decrypt_key_enc.is_empty() {
-            connection.decrypt_key = Some(self.decrypt(&connection.decrypt_key_enc)?);
+            connection.decrypt_key = self.decrypt(&connection.decrypt_key_enc).ok().filter(|value| !value.is_empty());
         }
         connection.token = self.token(&connection)?;
         // An MCP connection keeps its OAuth token in the token store (`mcp_tokens.json`), which is what
@@ -361,7 +365,7 @@ impl Store {
         if sealed.is_empty() {
             return Ok(None);
         }
-        let plain = self.decrypt(sealed)?;
+        let Ok(plain) = self.decrypt(sealed) else { return Ok(None) };
         Ok(if plain.is_empty() { None } else { Some(plain) })
     }
 
@@ -498,13 +502,45 @@ impl Store {
     }
 
     fn key(&self) -> Result<Vec<u8>, String> {
-        let path = self.home.join("data").join("vault.key");
-        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        if bytes.len() != 32 {
-            return Err(format!("{}: a vault key is 32 bytes, this is {}", path.display(), bytes.len()));
+        let dir = self.data_dir();
+        let path = dir.join("vault.key");
+        match std::fs::read(&path) {
+            Ok(bytes) => return checked_key(&path, bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
         }
-        Ok(bytes)
+        // First use on a fresh install: the Python build created the key here, the Rust port did not, so an
+        // encrypted token or password turned into "vault.key: No such file or directory". Create it atomically;
+        // `create_new` makes two concurrent first uses agree on the one key that won.
+        std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|error| format!("vault: {error}"))?;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(&key).map_err(|error| format!("{}: {error}", path.display()))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+                Ok(key.to_vec())
+            }
+            // someone else won the race between the read and the create: use their key
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                checked_key(&path, bytes)
+            }
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
     }
+}
+
+fn checked_key(path: &std::path::Path, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.len() != 32 {
+        return Err(format!("{}: a vault key is 32 bytes, this is {}", path.display(), bytes.len()));
+    }
+    Ok(bytes)
 }
 
 fn home_dir() -> Result<PathBuf, String> {
@@ -596,6 +632,22 @@ mod tests {
         let all = store.all();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].kind, "postgres");
+    }
+
+    #[test]
+    fn a_fresh_install_creates_the_vault_key_on_first_secret() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::open_at(dir.path().to_path_buf()).expect("store opens");
+        let sealed = store.seal("first").expect("seals with a new key");
+        assert_eq!(store.decrypt(&sealed).expect("opens"), "first");
+        let key = std::fs::read(store.data_dir().join("vault.key")).expect("key exists");
+        assert_eq!(key.len(), 32);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(store.data_dir().join("vault.key")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]
