@@ -440,9 +440,15 @@ pub async fn guard(State(mode): State<Arc<ServerMode>>, request: Request<Body>, 
 
 // --------------------------------------------------------------------------- the auth routes
 
-pub async fn login(State(mode): State<Arc<ServerMode>>, headers: HeaderMap, body: String) -> Response {
-    let socket = headers.get("x-dbdesk-socket").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
-    let key = client_key(&headers, socket);
+pub async fn login(
+    State(mode): State<Arc<ServerMode>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    // The real peer, not a client header. `X-DBDesk-Socket`/`X-Forwarded-For` are only consulted when that peer
+    // is a loopback/private proxy; a direct client cannot rotate its throttle key.
+    let key = client_key(&headers, Some(peer));
     if mode.throttle.blocked(&key) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
