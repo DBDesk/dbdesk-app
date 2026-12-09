@@ -134,3 +134,31 @@ test('a connection bundle exports and imports, and clone gets its own id', async
   const final = await (await page.request.get('/api/connections')).json()
   expect(final.connections.map((connection) => connection.id).sort()).toEqual(originalIds.slice().sort())
 })
+
+test('the legacy table CSV and Redis console routes are wired', async ({ page }) => {
+  await resetUi(page)
+  const list = await (await page.request.get('/api/connections')).json()
+  const sqlite = list.connections.find((connection) => connection.kind === 'sqlite')
+
+  const csvResponse = await page.request.get(
+    `/api/connections/${sqlite.id}/table/csv?schema=main&table=people`
+  )
+  expect(csvResponse.ok()).toBeTruthy()
+  const csv = await csvResponse.json()
+  expect(csv.filename).toBe('main.people.csv')
+  expect(csv.rows).toBe(4)
+  expect(csv.truncated).toBe(false)
+  expect(csv.csv.split('\n')[0]).toContain('name')
+  expect(csv.csv).toContain('Ali')
+
+  // The route exists and answers as a Redis route; a SQLite connection is refused, not 404'd.
+  const redisResponse = await page.request.post('/api/redis/command', {
+    data: { connection_id: sqlite.id, command: 'GET user:1', readonly: true }
+  })
+  expect(redisResponse.status()).toBe(400)
+  expect((await redisResponse.json()).detail).toContain('Redis')
+
+  // The pre-/ai/sql planner is still mounted; an empty question is a 400, not a missing route.
+  const askResponse = await page.request.post('/api/ai/ask', { data: {} })
+  expect(askResponse.status()).toBe(400)
+})

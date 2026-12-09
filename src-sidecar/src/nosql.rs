@@ -610,11 +610,31 @@ pub mod redis_kind {
         Ok(Page { columns, rows: rows.into_iter().take(cap as usize).collect(), truncated })
     }
 
+    /// The same list the Python build refused to exceed, so a read-only connection answers identically.
     pub const READ_COMMANDS: &[&str] = &[
-        "GET", "MGET", "STRLEN", "TYPE", "TTL", "PTTL", "EXISTS", "KEYS", "SCAN", "DBSIZE", "INFO", "PING",
-        "LLEN", "LRANGE", "SCARD", "SMEMBERS", "SISMEMBER", "ZCARD", "ZRANGE", "ZSCORE", "HGET", "HMGET",
-        "HGETALL", "HKEYS", "HVALS", "HLEN", "XLEN", "XRANGE", "TIME", "MEMORY", "OBJECT", "DUMP",
+        "PING", "ECHO", "INFO", "DBSIZE", "TYPE", "TTL", "PTTL", "EXISTS", "STRLEN", "GET", "MGET", "GETRANGE",
+        "HGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "LRANGE", "LLEN", "LINDEX", "SMEMBERS", "SCARD",
+        "SISMEMBER", "ZRANGE", "ZRANGEBYSCORE", "ZCARD", "ZSCORE", "ZCOUNT", "SCAN", "HSCAN", "SSCAN", "ZSCAN",
+        "KEYS", "RANDOMKEY", "OBJECT", "MEMORY", "XRANGE", "XLEN", "XINFO", "PFCOUNT", "BITCOUNT", "DUMP",
     ];
+
+    /// `GET user:1` becomes `("GET", "GET user:1")`: the name for the answer and the exact preview an approval is
+    /// bound to, both parsed once, the way the command will be run.
+    pub fn preview(command: &str) -> Result<(String, String), ApiError> {
+        let parts = split_command(command)?;
+        let Some(name) = parts.first() else {
+            return Err(bad_request("enter a Redis command, e.g. GET user:1"));
+        };
+        Ok((name.to_ascii_uppercase(), parts.join(" ")))
+    }
+
+    /// The db a console request names. `db3` and `3` both mean 3; anything else keeps the connection's index.
+    pub fn db_index(configured: i64, database: &str) -> i64 {
+        let trimmed = database.trim();
+        let lowered = trimmed.to_ascii_lowercase();
+        let digits = if lowered.starts_with("db") { &trimmed[2..] } else { trimmed };
+        digits.parse::<i64>().unwrap_or(configured).clamp(0, 4095)
+    }
 
     pub(super) fn split_command(command: &str) -> Result<Vec<String>, ApiError> {
         let mut parts = Vec::new();
@@ -711,6 +731,24 @@ mod tests {
     #[test]
     fn an_unclosed_quote_is_refused_rather_than_guessed() {
         assert!(redis_kind::split_command(r#"SET k "unclosed"#).is_err());
+    }
+
+    #[test]
+    fn a_console_database_names_an_index_and_falls_back_otherwise() {
+        assert_eq!(redis_kind::db_index(2, "db7"), 7);
+        assert_eq!(redis_kind::db_index(2, "DB7"), 7);
+        assert_eq!(redis_kind::db_index(2, "7"), 7);
+        assert_eq!(redis_kind::db_index(2, ""), 2);
+        assert_eq!(redis_kind::db_index(2, "app"), 2);
+        assert_eq!(redis_kind::db_index(2, "-4"), 0);
+        assert_eq!(redis_kind::db_index(2, "9999"), 4095);
+    }
+
+    #[test]
+    fn a_preview_uppercases_the_verb_and_keeps_the_arguments() {
+        let (name, preview) = redis_kind::preview("  set user:1 \"Ali Hassan\"  ").expect("parses");
+        assert_eq!(name, "SET");
+        assert_eq!(preview, "set user:1 Ali Hassan");
     }
 
     #[test]

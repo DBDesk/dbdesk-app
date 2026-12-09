@@ -650,6 +650,60 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
     })))
 }
 
+#[derive(Deserialize)]
+struct TableCsvQuery {
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    table: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `GET /connections/{id}/table/csv` — the older download route, kept for clients that predate
+/// `POST /table/export`. Same JSON shape as Python: the CSV text, a filename, a row count and the truncation flag.
+async fn table_csv(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(query): Query<TableCsvQuery>,
+) -> Api<Value> {
+    let schema = query.schema.trim().to_string();
+    let table = query.table.trim().to_string();
+    if schema.is_empty() || table.is_empty() {
+        return Err(bad_request("schema and table are required"));
+    }
+    let connection = connectable(&app, &id).await?;
+    let database = database_of(&connection, &query.database);
+    let cap = query.limit.unwrap_or(50_000).clamp(1, 200_000);
+    let mut page = engine::rows(
+        &connection,
+        &RowQuery {
+            database: &database,
+            schema: &schema,
+            table: &table,
+            limit: cap + 1,
+            offset: 0,
+            order_by: "",
+            order_dir: "ASC",
+            where_sql: "",
+            filters: &[],
+        },
+    )
+    .await?;
+    timezone::apply(&connection, &mut page);
+    let truncated = page.rows.len() as i64 > cap;
+    let rows: Vec<Vec<Value>> = page.rows.into_iter().take(cap as usize).collect();
+    let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
+    Ok(Json(json!({
+        "csv": transfer::to_csv(&names, &rows),
+        "filename": format!("{schema}.{table}.csv"),
+        "rows": rows.len(),
+        "truncated": truncated,
+    })))
+}
+
 // --------------------------------------------------------------------------- the AI agent
 
 async fn ai_agent(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
@@ -770,6 +824,106 @@ async fn connection_wp_info(State(app): State<App>, Path(id): Path<String>, Quer
 async fn connection_redis_value(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
     let connection = connectable(&app, &id).await?;
     Ok(Json(panels::redis_value(&connection, &query.key).await?))
+}
+
+#[derive(Deserialize)]
+struct RedisCommandBody {
+    connection_id: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    limit: Option<i64>,
+    /// The window's console runs reads through here; a write must come back with this false and go through the
+    /// approval path, exactly as the Python route did.
+    #[serde(default)]
+    readonly: bool,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    approval_id: String,
+    #[serde(default)]
+    approval: Option<String>,
+}
+
+/// `POST /redis/command` — the older Redis console route, kept beside `POST /query`.
+async fn redis_command(State(app): State<App>, Json(body): Json<RedisCommandBody>) -> Api<Value> {
+    let mut connection = connectable(&app, &body.connection_id).await?;
+    let command = body.command.trim().to_string();
+    if command.is_empty() {
+        return Err(bad_request(if body.readonly {
+            "enter a Redis command, e.g. GET user:1"
+        } else {
+            "command is required"
+        }));
+    }
+    if engine::family(&connection.kind) != "redis" {
+        return Err(bad_request("this route runs Redis commands; pick a Redis connection"));
+    }
+    connection.redis_db = nosql::redis_kind::db_index(connection.redis_db, &body.database);
+    let (name, preview) = nosql::redis_kind::preview(&command)?;
+    let started = Instant::now();
+
+    if body.readonly {
+        if !nosql::redis_kind::READ_COMMANDS.contains(&name.as_str()) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                format!("read-only connection: {name} is not a read command"),
+            ));
+        }
+        let mut read = connection.clone();
+        read.readonly = true;
+        let cap = body.limit.unwrap_or(500).clamp(1, engine::MAX_ROWS);
+        let page = engine::run(&read, &read.dbname, &preview, cap).await?;
+        return Ok(Json(json!({
+            "columns": page.columns,
+            "rows": page.rows,
+            "truncated": page.truncated,
+            "command": name,
+            "readonly": true,
+            "duration_ms": started.elapsed().as_millis() as u64,
+        })));
+    }
+
+    if connection.readonly {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this connection is read-only; turn off read-only in its settings".to_string(),
+        ));
+    }
+    if body.preview {
+        return Ok(Json(json!({ "ok": true, "preview": true, "sql": preview })));
+    }
+    let approval = if body.approval_id.trim().is_empty() {
+        body.approval.clone().unwrap_or_default()
+    } else {
+        body.approval_id.clone()
+    };
+    let data_dir = app.store.data_dir();
+    mutate::require_approval(&connection, &json!({ "approval_id": approval }), &preview, &data_dir)?;
+    let audit_path = data_dir.join("audit.log");
+    let page = match engine::run(&connection, &connection.dbname, &preview, 200).await {
+        Ok(page) => page,
+        Err(error) => {
+            let _ = approvals::audit(
+                &audit_path,
+                approvals::audit_entry(&connection.id, &preview, "redis-failed", None, &error.1),
+            );
+            return Err(error);
+        }
+    };
+    let rows: Vec<Vec<Value>> = page.rows.into_iter().take(200).collect();
+    let _ = approvals::audit(
+        &audit_path,
+        approvals::audit_entry(&connection.id, &preview, "redis", Some(rows.len()), ""),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "sql": preview,
+        "result": rows,
+        "columns": page.columns,
+    })))
 }
 
 /// The audit trail the window shows: what was written, when, and whether it failed.
@@ -1252,6 +1406,112 @@ async fn ai_ask(State(app): State<App>, Json(body): Json<AiAskBody>) -> Api<Valu
 }
 
 
+
+/// `POST /ai/ask` — the pre-`/ai/sql` planner, which also runs the statement it proposed. Kept for older
+/// clients; `/ai/sql` is the planner-only route the window uses.
+async fn ai_ask_legacy(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let question = body
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(2000)
+        .collect::<String>();
+    if question.is_empty() {
+        return Err(bad_request("question is required"));
+    }
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    if matches!(connection.kind.as_str(), "mcp" | "http") {
+        return Err(bad_request(
+            "AI queries work on PostgreSQL, MySQL/MariaDB, ClickHouse and SQLite connections",
+        ));
+    }
+    let database = database_of(&connection, body.get("database").and_then(Value::as_str).unwrap_or(""));
+    let schema = body.get("schema").and_then(Value::as_str).unwrap_or("");
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+
+    // The context is built here, from the connection: the model sees table and column names, never rows.
+    let lowered = question.to_ascii_lowercase();
+    let mut focus: Vec<String> = Vec::new();
+    if !table.is_empty() {
+        focus.push(if schema.is_empty() { table.to_string() } else { format!("{schema}.{table}") });
+    }
+    if let Ok(tree) = engine::tree(&connection, &database).await {
+        for node in tree {
+            if focus.len() >= 3 {
+                break;
+            }
+            let name = node.name.to_ascii_lowercase();
+            let stem = name.strip_suffix('s').unwrap_or(&name);
+            if lowered.contains(&name) || lowered.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| token == stem) {
+                let wanted = format!("{}.{}", node.schema, node.name);
+                if !focus.contains(&wanted) {
+                    focus.push(wanted);
+                }
+            }
+        }
+    }
+    let context = agent::describe(&connection, &focus).await;
+    let dialect = connection.kind.clone();
+    let (system, user) = ai::prompt(&question, &context, &dialect);
+    let settings = ai::load(&app.store.data_dir());
+    let token = ai::key(&app.store, &settings)?;
+    let completion = ai::complete(&settings, &token, &system, &user, std::time::Duration::from_secs(90)).await?;
+    let parsed = ai::extract_json(&completion.text)?;
+    let mut sql = parsed.get("sql").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let explanation = parsed
+        .get("explanation")
+        .or_else(|| parsed.get("answer"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(1000)
+        .collect::<String>();
+    if sql.is_empty() {
+        return Ok(Json(json!({ "sql": "", "explanation": explanation })));
+    }
+    sql = agent::check_read(&sql).map_err(bad_request)?;
+    if body.get("execute").and_then(Value::as_bool) == Some(false) {
+        return Ok(Json(json!({ "sql": sql, "explanation": explanation })));
+    }
+    let mut readonly = connection.clone();
+    readonly.readonly = true;
+    let mut retried = false;
+    let started = Instant::now();
+    let page = match engine::run(&readonly, &database, &sql, 500).await {
+        Ok(page) => page,
+        Err(first_error) => {
+            // One retry, with the database's own complaint: the same second chance Python gave it.
+            let previous = sql.clone();
+            let retry_user = format!(
+                "{question}\n\nMy previous SQL was:\n{previous}\n\nThat failed with:\n{}\n\
+                 Return a corrected JSON object using only the listed tables and columns.",
+                first_error.1.chars().take(1200).collect::<String>()
+            );
+            let retry = ai::complete(&settings, &token, &system, &retry_user, std::time::Duration::from_secs(90)).await?;
+            let parsed = ai::extract_json(&retry.text)?;
+            let retry_sql = parsed.get("sql").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if retry_sql.is_empty() {
+                return Err(first_error);
+            }
+            sql = agent::check_read(&retry_sql).map_err(bad_request)?;
+            retried = true;
+            engine::run(&readonly, &database, &sql, 500).await?
+        }
+    };
+    Ok(Json(json!({
+        "sql": sql,
+        "explanation": explanation,
+        "retried": retried,
+        "columns": page.columns,
+        "rows": page.rows,
+        "truncated": page.truncated,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    })))
+}
 
 #[derive(Deserialize)]
 struct TunnelBody {
@@ -1776,7 +2036,10 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/{id}/functions", get(connection_functions))
         .route("/api/connections/{id}/wp-info", get(connection_wp_info))
         .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/redis/command", post(redis_command))
+        .route("/api/connections/{id}/table/csv", get(table_csv))
         .route("/api/ai/setup", post(ai_setup))
+        .route("/api/ai/ask", post(ai_ask_legacy))
         .route("/api/ai/complete", post(ai_complete))
         .route("/api/ai/agent", post(ai_agent))
         .route("/api/table/export", post(table_export))
