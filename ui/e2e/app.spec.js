@@ -39,6 +39,16 @@ test('the cell viewer names the column the user clicked after a reorder', async 
   await expect(viewer).not.toContainText('created_on')
 })
 
+test('the timezone fields offer a searchable IANA list', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })
+  await page.getByText('New connection').click()
+  const zones = page.locator('input[list="dbdesk-timezones"]')
+  await expect(zones).toHaveCount(2)
+  await expect(page.locator('#dbdesk-timezones option[value="Asia/Kuala_Lumpur"]')).toHaveCount(1)
+  await expect(zones.first()).toBeVisible()
+})
+
 test('typing smart quotes in a tunnel command stores straight quotes', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })

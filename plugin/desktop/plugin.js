@@ -4986,6 +4986,39 @@ function TablePlusImport({ onClose, onImported, onDone }) {
 // shell command, and a smart quote makes the JSON invalid (`Invalid JSON: Unterminated string`). These fields
 // accept code, so their punctuation is straightened as it is typed or pasted; the attributes on the controls
 // also ask the webview not to substitute in the first place.
+// The IANA list is in the browser, so there is no second copy to drift. Older WebKit without
+// `Intl.supportedValuesOf` gets the common zones rather than a free-text box.
+const TIMEZONES = (() => {
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
+      const zones = Intl.supportedValuesOf('timeZone').filter((zone) => zone !== 'UTC')
+      return ['UTC', ...zones]
+    }
+  } catch {
+    /* fall through */
+  }
+  return [
+    'UTC',
+    'Asia/Kuala_Lumpur',
+    'Asia/Singapore',
+    'Asia/Jakarta',
+    'Asia/Bangkok',
+    'Asia/Manila',
+    'Asia/Hong_Kong',
+    'Asia/Tokyo',
+    'Asia/Shanghai',
+    'Asia/Kolkata',
+    'Asia/Dubai',
+    'Australia/Sydney',
+    'Europe/London',
+    'Europe/Berlin',
+    'America/New_York',
+    'America/Chicago',
+    'America/Denver',
+    'America/Los_Angeles'
+  ]
+})()
+
 const CODE_FIELDS = new Set([
   'tunnel_command',
   'tunnel_env',
@@ -6164,24 +6197,35 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                           jsx(Field, {
                             key: 'display',
                             label: 'Display timezone',
-                            hint: 'IANA name. Empty shows raw database values.',
+                            hint: 'Type to search an IANA zone. Empty shows raw database values.',
                             children: jsx(Input, {
                               value: draft.display_tz || '',
                               placeholder: 'Asia/Kuala_Lumpur',
+                              list: 'dbdesk-timezones',
+                              autoComplete: 'off',
+                              spellCheck: false,
                               onChange: set('display_tz')
                             })
                           }),
                           jsx(Field, {
                             key: 'storage',
                             label: 'Naive timestamps stored in',
-                            hint: 'UTC by default.',
+                            hint: 'Type to search. UTC by default.',
                             children: jsx(Input, {
                               value: draft.storage_tz || '',
                               placeholder: 'UTC',
+                              list: 'dbdesk-timezones',
+                              autoComplete: 'off',
+                              spellCheck: false,
                               onChange: set('storage_tz')
                             })
                           })
                         ]
+                      }),
+                      jsx('datalist', {
+                        key: 'timezones',
+                        id: 'dbdesk-timezones',
+                        children: TIMEZONES.map((zone) => jsx('option', { value: zone }, zone))
                       })
                     ]
                   })
