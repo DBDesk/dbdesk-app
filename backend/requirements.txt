@@ -1,4 +1,4 @@
-fastapi>=0.165.0
+fastapi>=0.165.2
 uvicorn>=0.55.0
 cryptography>=50.0.2; platform_machine != "ARM64"
 # cryptography stopped publishing win_arm64 wheels after 46.0.1, and that release is
