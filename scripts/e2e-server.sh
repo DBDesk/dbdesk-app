@@ -37,9 +37,14 @@ db.commit()
 db.close()
 PY
 
-cargo build --manifest-path "$ROOT/src-sidecar/Cargo.toml" --quiet
+# Reuse the release binary CI already built for the Rust tests; a cold debug build with bundled DuckDB can
+# outlast Playwright's web-server window.
+BIN="$ROOT/src-sidecar/target/release/dbdesk-sidecar"
+if [ ! -x "$BIN" ]; then
+  cargo build --release --manifest-path "$ROOT/src-sidecar/Cargo.toml" --quiet
+fi
 (cd "$ROOT" && DBDESK_HOME="$HOME_DIR" DBDESK_PORT="$PORT" \
-  "$ROOT/src-sidecar/target/debug/dbdesk-sidecar" >/tmp/dbdesk-e2e-sidecar.log 2>&1) &
+  "$BIN" >/tmp/dbdesk-e2e-sidecar.log 2>&1) &
 PID=$!
 
 for _ in $(seq 1 120); do

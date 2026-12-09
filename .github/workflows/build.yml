@@ -48,6 +48,9 @@ jobs:
 
       # The window is the product; these drive the built UI against a real sidecar, a real SQLite file and the
       # real loopback API. A mock would not have caught the display-order / payload-order cell bug.
+      # Reuse this build in the E2E server: a cold debug build can outlast the web-server window.
+      - name: Build the sidecar for the UI tests
+        run: cargo build --release --manifest-path src-sidecar/Cargo.toml
       - name: Install the Playwright browser
         run: npm --prefix ui exec -- playwright install --with-deps chromium
       - name: Run the UI end-to-end tests
