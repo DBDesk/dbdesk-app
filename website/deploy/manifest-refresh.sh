@@ -14,7 +14,7 @@ TMP=/out/.latest.json.new
 
 while :; do
   url=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
-        https://api.github.com/repos/wzul/dbdesk-app/releases/latest \
+        https://api.github.com/repos/DBDesk/dbdesk-app/releases/latest \
         | jq -r '.assets[] | select(.name=="latest.json") | .browser_download_url' \
         | head -1 || true)
 

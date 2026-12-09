@@ -12,7 +12,7 @@ other people, and requires a paid Apple Developer account.
 quarantined, so Gatekeeper does not complain at all:
 
 ```bash
-git clone https://github.com/wzul/dbdesk-app
+git clone https://github.com/DBDesk/dbdesk-app
 cd dbdesk-app
 make install          # Node, Python deps
 make bundle           # Python + Rust toolchain required
@@ -145,7 +145,7 @@ produced the file.
 
 ```bash
 TAG=v0.13.12
-BASE=https://github.com/wzul/dbdesk-app/releases/download/$TAG
+BASE=https://github.com/DBDesk/dbdesk-app/releases/download/$TAG
 
 # 1. checksums and signature
 curl -LO "$BASE/SHA256SUMS.txt" -LO "$BASE/SHA256SUMS.txt.bundle"
@@ -153,7 +153,7 @@ curl -LO "$BASE/SHA256SUMS.txt" -LO "$BASE/SHA256SUMS.txt.bundle"
 # 2. which workflow signed it — keyless, so this is the whole identity
 cosign verify-blob \
   --bundle SHA256SUMS.txt.bundle \
-  --certificate-identity-regexp '^https://github.com/wzul/dbdesk-app/.github/workflows/release.yml@refs/.*$' \
+  --certificate-identity-regexp '^https://github.com/DBDesk/dbdesk-app/.github/workflows/release.yml@refs/.*$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS.txt
 
@@ -161,7 +161,7 @@ cosign verify-blob \
 sha256sum --ignore-missing -c SHA256SUMS.txt
 
 # 4. and where it was built
-gh attestation verify DB.Desk_${TAG#v}_aarch64.dmg --repo wzul/dbdesk-app
+gh attestation verify DB.Desk_${TAG#v}_aarch64.dmg --repo DBDesk/dbdesk-app
 ```
 
 If step 2 prints `Verified OK`, the checksum list came from this repository's release
@@ -171,5 +171,5 @@ is the one that list describes.
 A dry run of the same steps without publishing a release:
 
 ```bash
-gh workflow run release.yml --repo wzul/dbdesk-app     # workflow_dispatch, dry_run=true
+gh workflow run release.yml --repo DBDesk/dbdesk-app     # workflow_dispatch, dry_run=true
 ```

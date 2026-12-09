@@ -8,7 +8,7 @@ database. Reports are welcome and taken seriously.
 Use GitHub's private advisory form — it is the only channel that stays private until a
 fix ships:
 
-**https://github.com/wzul/dbdesk-app/security/advisories/new**
+**https://github.com/DBDesk/dbdesk-app/security/advisories/new**
 
 The same contact is published at <https://dbdesk.app/.well-known/security.txt>
 (RFC 9116). Please do not open a public issue, and do not test against a database you

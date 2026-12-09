@@ -1141,7 +1141,7 @@ export default function SettingsDialog({ open, onClose, version }) {
                         onClick={() => void openExternal(REPO_URL)}
                         className="cursor-pointer border-0 bg-transparent p-0 font-mono text-[inherit] underline-offset-2 hover:text-(--ui-text-secondary) hover:underline"
                       >
-                        github.com/wzul/dbdesk-app
+                        github.com/DBDesk/dbdesk-app
                       </button>
                     </div>
                   </Block>

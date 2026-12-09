@@ -79,7 +79,7 @@ replaces the bundle and relaunches.
 - The first build with the updater (0.7.1) must be installed manually once;
   later versions update in place.
 - Manifest URL:
-  `https://github.com/wzul/dbdesk-app/releases/latest/download/latest.json`
+  `https://github.com/DBDesk/dbdesk-app/releases/latest/download/latest.json`
 
 ## Data
 
