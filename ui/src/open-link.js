@@ -37,4 +37,4 @@ export async function openExternal(url) {
 }
 
 export const HOMEPAGE_URL = 'https://dbdesk.app'
-export const REPO_URL = 'https://github.com/wzul/dbdesk-app'
+export const REPO_URL = 'https://github.com/DBDesk/dbdesk-app'

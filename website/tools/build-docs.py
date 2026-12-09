@@ -40,7 +40,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 SITE = ROOT / "website"
 SITE_URL = "https://dbdesk.app"
-REPO_BLOB = "https://github.com/wzul/dbdesk-app/blob/main"
+REPO_BLOB = "https://github.com/DBDesk/dbdesk-app/blob/main"
 
 # Curated order and titles: the filename already holds the slug, but "MCP server" reads better
 # than "mcp", and the sidebar order should be the reading order, not the alphabet.
@@ -97,10 +97,10 @@ NAV = """<header class="nav">
       <a href="/#download">Download</a>
     </nav>
     <div class="nav-actions">
-      <a class="btn btn-ghost" href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">
+      <a class="btn btn-ghost" href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">
         <svg><use href="#i-github"/></svg> GitHub
       </a>
-      <a class="btn btn-primary" href="https://github.com/wzul/dbdesk-app/releases/latest">Download</a>
+      <a class="btn btn-primary" href="https://github.com/DBDesk/dbdesk-app/releases/latest">Download</a>
     </div>
     <details class="nav-mobile">
       <summary aria-label="Menu" role="button"><svg class="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></summary>
@@ -112,7 +112,7 @@ NAV = """<header class="nav">
         <a href="/#mcp">MCP</a>
         <a href="/security/">Security</a>
         <a href="/docs/"%(docs_current)s>Docs</a>
-        <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
+        <a href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
       </div>
     </details>
   </div>
@@ -126,11 +126,11 @@ FOOTER = """<footer>
       <span>DB Desk · dbdesk.app — a native database browser for macOS, Windows and Linux</span>
     </div>
     <div class="foot-links">
-      <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source</a>
+      <a href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">Source</a>
       <a href="/docs/"%(docs_current)s>Docs</a>
-      <a href="https://github.com/wzul/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/DBDesk/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
       <a href="/security/">Security</a>
-      <a href="https://github.com/wzul/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
+      <a href="https://github.com/DBDesk/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
     </div>
     <div>© <span id="year">2026</span> DB Desk</div>
   </div>
@@ -462,7 +462,7 @@ def build() -> dict[pathlib.Path, str]:
         "## Machine-readable",
         f"- [llms-full.txt]({SITE_URL}/llms-full.txt): every docs page in full.",
         f"- [sitemap.xml]({SITE_URL}/sitemap.xml): all pages.",
-        f"- [Source](https://github.com/wzul/dbdesk-app): MIT, public, including the "
+        f"- [Source](https://github.com/DBDesk/dbdesk-app): MIT, public, including the "
         "release pipeline and its signing steps.",
         "",
     ]

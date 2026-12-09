@@ -1,4 +1,4 @@
-Contact: https://github.com/wzul/dbdesk-app/security/advisories/new
+Contact: https://github.com/DBDesk/dbdesk-app/security/advisories/new
 Expires: 2027-11-27T00:00:00.000Z
 Preferred-Languages: en
 Canonical: https://dbdesk.app/.well-known/security.txt

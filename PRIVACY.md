@@ -75,5 +75,5 @@ This statement lives in the repository, so its history is the changelog. Materia
 are noted in the release notes of the version that ships them.
 
 Questions: open an issue at
-<https://github.com/wzul/dbdesk-app/issues>, or use the private advisory form in
+<https://github.com/DBDesk/dbdesk-app/issues>, or use the private advisory form in
 [SECURITY.md](SECURITY.md) if the question is itself sensitive.
