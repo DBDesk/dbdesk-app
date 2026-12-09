@@ -1,4 +1,4 @@
 pymongo>=4.20.2
 redis>=8.2.0
-pg8000>=1.31.6
+pg8000>=1.31.8
 psycopg[binary]>=3.3.9
