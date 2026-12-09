@@ -24,6 +24,7 @@
 ```bash
 npm --prefix ui run build
 python -m unittest discover -s tests -v
+npm --prefix ui run test:e2e
 ```
 
 The smoke test drives the real FastAPI app with an in-memory/temporary SQLite

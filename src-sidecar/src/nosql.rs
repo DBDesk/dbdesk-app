@@ -23,6 +23,51 @@ pub mod mongo {
     use super::*;
     use mongodb::bson::{Bson, Document, doc};
 
+    /// The URI for a stored connection, including SRV, authSource and the TLS mode.
+    pub fn uri_for(connection: &crate::store::Connection) -> String {
+        let host = connection.host.trim();
+        if host.starts_with("mongodb://") || host.starts_with("mongodb+srv://") {
+            return uri(host, connection.port, &connection.user, connection.password.as_deref().unwrap_or(""), &connection.dbname);
+        }
+        let srv = connection.mongo_srv;
+        let prefix = if srv { "mongodb+srv" } else { "mongodb" };
+        let credentials = if connection.user.is_empty() {
+            String::new()
+        } else {
+            format!("{}:{}@", encode(&connection.user), encode(connection.password.as_deref().unwrap_or("")))
+        };
+        let mut params: Vec<String> = Vec::new();
+        if !connection.user.is_empty() {
+            params.push(format!(
+                "authSource={}",
+                encode(if connection.auth_source.is_empty() { "admin" } else { &connection.auth_source })
+            ));
+        }
+        match connection.sslmode.to_ascii_lowercase().as_str() {
+            "require" | "verify-ca" | "verify-full" => {
+                params.push("tls=true".to_string());
+                if connection.sslmode.eq_ignore_ascii_case("verify-ca") {
+                    params.push("tlsAllowInvalidHostnames=true".to_string());
+                } else if connection.sslmode.eq_ignore_ascii_case("verify-full") {
+                    params.push("tlsAllowInvalidCertificates=false".to_string());
+                }
+            }
+            "allow" | "disable" => params.push("tls=false".to_string()),
+            _ => {}
+        }
+        let address = if srv {
+            host.replace("mongodb+srv://", "").replace("mongodb://", "").trim_end_matches('/').to_string()
+        } else {
+            format!(
+                "{}:{}",
+                host.replace("mongodb://", "").trim_end_matches('/'),
+                if connection.port == 0 { 27017 } else { connection.port }
+            )
+        };
+        let suffix = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
+        format!("{prefix}://{credentials}{address}/{suffix}")
+    }
+
     pub(super) fn uri(host: &str, port: i64, user: &str, password: &str, database: &str) -> String {
         if host.starts_with("mongodb://") || host.starts_with("mongodb+srv://") {
             return host.to_string();
@@ -541,6 +586,7 @@ pub mod redis_kind {
         host: &str,
         port: i64,
         password: &str,
+        index: i64,
         command: &str,
         limit: i64,
         readonly: bool,
@@ -552,7 +598,7 @@ pub mod redis_kind {
         if readonly && !READ_COMMANDS.contains(&name.as_str()) {
             return Err(bad_request(format!("read-only connection: {name} is not a read command")));
         }
-        let mut connection = client(host, port, password, 0, timeout).await?;
+        let mut connection = client(host, port, password, index, timeout).await?;
         let mut cmd = redis::cmd(&name);
         for argument in parts.iter().skip(1) {
             cmd.arg(argument);
@@ -677,6 +723,18 @@ mod tests {
 
     #[test]
     fn a_mongo_uri_carries_credentials_without_breaking_on_special_characters() {
+        let mut srv = crate::store::Connection::blank();
+        srv.host = "cluster.example".into();
+        srv.user = "u".into();
+        srv.password = Some("p".into());
+        srv.auth_source = "admin".into();
+        srv.mongo_srv = true;
+        srv.sslmode = "require".into();
+        assert_eq!(
+            mongo::uri_for(&srv),
+            "mongodb+srv://u:p@cluster.example/?authSource=admin&tls=true"
+        );
+
         let uri = mongo::uri("localhost", 27017, "wu@n", "p@ss:word", "demo");
         assert!(uri.starts_with("mongodb://wu%40n:p%40ss%3Aword@localhost:27017/demo"), "{uri}");
         assert_eq!(mongo::uri("mongodb://x:1/", 1, "u", "p", "d"), "mongodb://x:1/");

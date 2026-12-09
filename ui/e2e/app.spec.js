@@ -1,0 +1,50 @@
+import { expect, test } from '@playwright/test'
+
+async function openPeople(page) {
+  await page.goto('/')
+  await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })
+  await page.getByText('E2E SQLite').first().click()
+  await expect(page.getByText('people', { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+  await page.getByText('people', { exact: true }).first().click()
+  await expect(page.locator('th[data-col="name"]')).toBeVisible({ timeout: 15_000 })
+}
+
+test('a varchar filter is applied by the backend', async ({ page }) => {
+  await openPeople(page)
+  await expect(page.locator('tbody tr')).toHaveCount(4)
+
+  await page.locator('button[title="Filter rows"]').click()
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).selectOption('col:name')
+  await page.getByPlaceholder('value').fill('ali')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+
+  await expect(page.locator('tbody tr')).toHaveCount(2)
+  await expect(page.locator('tbody')).toContainText('Ali')
+  await expect(page.locator('tbody')).toContainText('Alina')
+  await expect(page.locator('tbody')).not.toContainText('Siti')
+})
+
+test('the cell viewer names the column the user clicked after a reorder', async ({ page }) => {
+  await openPeople(page)
+  // The payload's order is id, name, reference_generated, created_on. Drag the reference column to the front so
+  // the display index and the payload index disagree; the old code read data.columns[displayIndex].
+  await page.locator('th[data-col="reference_generated"]').dragTo(page.locator('th[data-col="id"]'))
+  await expect(page.locator('th[data-col]').first()).toHaveAttribute('data-col', 'reference_generated')
+
+  await page.locator('tbody tr').first().locator('td').filter({ hasText: 'ref-a' }).first().dblclick()
+  const viewer = page.locator('.dbd-dialog-veil')
+  await expect(viewer).toBeVisible()
+  await expect(viewer).toContainText('reference_generated')
+  await expect(viewer).toContainText('ref-a')
+  await expect(viewer).not.toContainText('created_on')
+})
+
+test('typing smart quotes in a tunnel command stores straight quotes', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })
+  await page.getByText('New connection').click()
+  const command = page.locator('textarea[placeholder*="aws ssm start-session"]')
+  await expect(command).toBeVisible({ timeout: 15_000 })
+  await command.fill(`--parameters '{\u201chost\u201d:[\u201cdb\u201d],\u201cportNumber\u201d:[\u201c5432\u201d]}'`)
+  await expect(command).toHaveValue(`--parameters '{"host":["db"],"portNumber":["5432"]}'`)
+})

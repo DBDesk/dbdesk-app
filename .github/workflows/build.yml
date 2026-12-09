@@ -46,6 +46,13 @@ jobs:
       - name: Run the engine's Rust tests
         run: cargo test --manifest-path src-sidecar/Cargo.toml --release
 
+      # The window is the product; these drive the built UI against a real sidecar, a real SQLite file and the
+      # real loopback API. A mock would not have caught the display-order / payload-order cell bug.
+      - name: Install the Playwright browser
+        run: npm --prefix ui exec -- playwright install --with-deps chromium
+      - name: Run the UI end-to-end tests
+        run: npm --prefix ui run test:e2e
+
       # plugin/ is generated from the app sources; a stale copy is how the two
       # releases drifted apart before they shared a repository.
       - name: Check the generated plugin is current

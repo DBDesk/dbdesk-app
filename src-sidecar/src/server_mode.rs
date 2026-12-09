@@ -273,19 +273,40 @@ fn header_text(headers: &HeaderMap, name: &str) -> String {
     headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or("").trim().to_string()
 }
 
+/// Forwarded client headers are only believable when the request came through a proxy on this machine or a
+/// private network. A directly exposed server sees the attacker's own public socket; trusting a
+/// `CF-Connecting-IP` header there let a password guesser rotate the throttle key on every attempt.
+fn trust_forwarded(socket: Option<std::net::SocketAddr>) -> bool {
+    if std::env::var("DBDESK_TRUST_PROXY").map(|value| value == "1").unwrap_or(false) {
+        return true;
+    }
+    socket
+        .map(|addr| match addr.ip() {
+            std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+            std::net::IpAddr::V6(ip) => ip.is_loopback(),
+        })
+        .unwrap_or(false)
+}
+
 /// Who the login throttle counts against. Behind Cloudflare the socket address is cloudflared's, so
 /// `CF-Connecting-IP` (set by Cloudflare, not spoofable through it) wins, then `X-Real-IP`, then the last
 /// `X-Forwarded-For` hop — the one our own proxy appended.
 pub fn client_key(headers: &HeaderMap, socket: Option<std::net::SocketAddr>) -> String {
-    for name in ["cf-connecting-ip", "x-real-ip"] {
-        let value = header_text(headers, name);
-        if !value.is_empty() {
-            return value;
+    client_key_with(headers, socket, trust_forwarded(socket))
+}
+
+pub fn client_key_with(headers: &HeaderMap, socket: Option<std::net::SocketAddr>, forwarded: bool) -> String {
+    if forwarded {
+        for name in ["cf-connecting-ip", "x-real-ip"] {
+            let value = header_text(headers, name);
+            if !value.is_empty() {
+                return value;
+            }
         }
-    }
-    let forwarded = header_text(headers, "x-forwarded-for");
-    if let Some(last) = forwarded.split(',').filter(|part| !part.trim().is_empty()).last() {
-        return last.trim().to_string();
+        let forwarded = header_text(headers, "x-forwarded-for");
+        if let Some(last) = forwarded.split(',').filter(|part| !part.trim().is_empty()).last() {
+            return last.trim().to_string();
+        }
     }
     socket.map(|addr| addr.ip().to_string()).unwrap_or_else(|| "unknown".into())
 }
@@ -315,6 +336,31 @@ fn clear_cookie(name: &str) -> HeaderValue {
 /// The two things a hosted build must not let an authenticated stranger do.
 pub fn connection_violation(body: &Value) -> Option<(StatusCode, String)> {
     connection_violation_with(body, tunnels_allowed(), local_files_allowed())
+}
+
+/// The same policy against a *stored* connection, not a request body. A partial save omits `kind`, and an
+/// existing SQLite or tunnel connection could otherwise keep working after the hosted build disabled it.
+pub fn stored_connection_violation(connection: &crate::store::Connection) -> Option<(StatusCode, String)> {
+    if !server_mode() {
+        return None;
+    }
+    if connection.kind == "sqlite" && !local_files_allowed() {
+        return Some((
+            StatusCode::FORBIDDEN,
+            "SQLite connections are disabled on this server (DBDESK_ALLOW_LOCAL_FILES=1 enables them)".to_string(),
+        ));
+    }
+    if (!connection.ssh_host.trim().is_empty() || !connection.tunnel_command.trim().is_empty())
+        && !tunnels_allowed()
+    {
+        return Some((
+            StatusCode::FORBIDDEN,
+            "SSH tunnels and custom tunnel commands are disabled on this server \
+             (DBDESK_ALLOW_TUNNELS=1 enables them)"
+                .to_string(),
+        ));
+    }
+    None
 }
 
 /// The same rule with its switches handed in, so a test does not have to touch the process environment.
@@ -368,8 +414,9 @@ pub async fn guard(State(mode): State<Arc<ServerMode>>, request: Request<Body>, 
             if expected.is_empty() || sent.as_bytes().ct_eq(expected.as_bytes()).unwrap_u8() != 1 {
                 return (StatusCode::FORBIDDEN, Json(json!({ "detail": "CSRF token missing or invalid" }))).into_response();
             }
-            if path == "/api/connections" {
-                // the body is read here, so it has to be handed back down to the handler
+            if path == "/api/connections" || path == "/api/connections/save" {
+                // the body is read here, so it has to be handed back down to the handler. The alias is a second
+                // door to the same save handler; checking only one left the tunnel/local-file policy bypassable.
                 let (parts, body) = request.into_parts();
                 let bytes = match axum::body::to_bytes(body, 1024 * 1024).await {
                     Ok(bytes) => bytes,
@@ -521,13 +568,26 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("cf-connecting-ip", HeaderValue::from_static("9.9.9.9"));
         headers.insert("x-forwarded-for", HeaderValue::from_static("1.1.1.1, 2.2.2.2"));
-        assert_eq!(client_key(&headers, None), "9.9.9.9");
+        assert_eq!(client_key_with(&headers, None, true), "9.9.9.9");
 
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("1.1.1.1, 2.2.2.2"));
-        assert_eq!(client_key(&headers, None), "2.2.2.2", "the hop our own proxy appended, not the client's");
+        assert_eq!(
+            client_key_with(&headers, None, true),
+            "2.2.2.2",
+            "the hop our own proxy appended, not the client's"
+        );
 
         assert_eq!(client_key(&HeaderMap::new(), None), "unknown");
+    }
+
+    #[test]
+    fn a_direct_client_cannot_spoof_the_throttle_key() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("9.9.9.9"));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("1.1.1.1, 2.2.2.2"));
+        let attacker: std::net::SocketAddr = "203.0.113.5:4242".parse().unwrap();
+        assert_eq!(client_key(&headers, Some(attacker)), "203.0.113.5");
     }
 
     #[test]

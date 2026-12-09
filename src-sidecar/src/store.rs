@@ -87,6 +87,8 @@ impl Connection {
             ssh_user: String::new(),
             ssh_password_enc: String::new(),
             ssh_password: None,
+            ssh_key_passphrase_enc: String::new(),
+            ssh_key_passphrase: None,
             encryption: String::new(),
             ai_schema: true,
             ai_query: true,
@@ -239,6 +241,10 @@ pub struct Connection {
     /// Same contract as `password`: plain only when the file holds it unsealed, `_enc` otherwise.
     #[serde(default, skip_serializing)]
     pub ssh_password: Option<String>,
+    #[serde(default)]
+    pub ssh_key_passphrase_enc: String,
+    #[serde(default, skip_serializing)]
+    pub ssh_key_passphrase: Option<String>,
     /// A command that opens `host:port` (SSM port forwarding, cloudflared, a bastion script, ...).
     #[serde(default)]
     pub tunnel_command: String,
@@ -300,6 +306,9 @@ impl Store {
         }
         if connection.ssh_password.is_none() && !connection.ssh_password_enc.is_empty() {
             connection.ssh_password = Some(self.decrypt(&connection.ssh_password_enc)?);
+        }
+        if connection.ssh_key_passphrase.is_none() && !connection.ssh_key_passphrase_enc.is_empty() {
+            connection.ssh_key_passphrase = Some(self.decrypt(&connection.ssh_key_passphrase_enc)?);
         }
         if connection.ch_headers.is_none() && !connection.ch_headers_enc.is_empty() {
             connection.ch_headers = Some(self.decrypt(&connection.ch_headers_enc)?);
@@ -373,6 +382,13 @@ impl Store {
                 }
                 if let Some(ssh) = connection.ssh_password.take() {
                     connection.ssh_password_enc = self.seal(&ssh).unwrap_or_default();
+                }
+                if let Some(passphrase) = connection.ssh_key_passphrase.take() {
+                    connection.ssh_key_passphrase_enc = if passphrase.is_empty() {
+                        String::new()
+                    } else {
+                        self.seal(&passphrase).unwrap_or_default()
+                    };
                 }
                 if let Some(headers) = connection.ch_headers.take() {
                     connection.ch_header_names = header_names(&headers);

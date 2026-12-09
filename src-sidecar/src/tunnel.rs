@@ -29,6 +29,8 @@ pub struct Bastion {
     pub password: String,
     /// Path to an OpenSSH private key; empty when the connection uses a password.
     pub key_path: String,
+    /// Passphrase for an encrypted private key; empty for an unencrypted one.
+    pub key_passphrase: String,
     /// From the *bastion's* point of view — not from here.
     pub target_host: String,
     pub target_port: u16,
@@ -89,7 +91,12 @@ pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
         .map_err(|error| internal("SSH bastion", error))?;
     let authenticated = if !bastion.key_path.trim().is_empty() {
         let path = expand_tilde(bastion.key_path.trim());
-        let key = russh::keys::load_secret_key(&path, None)
+        let passphrase = if bastion.key_passphrase.is_empty() {
+            None
+        } else {
+            Some(bastion.key_passphrase.as_str())
+        };
+        let key = russh::keys::load_secret_key(&path, passphrase)
             .map_err(|error| bad_request(format!("cannot read the SSH key {path}: {error}")))?;
         handle
             .authenticate_publickey(
@@ -141,6 +148,71 @@ pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
         }
     });
     Ok(Running { port, task: Some(task), child: None, via_loopback: true })
+}
+
+/// The OpenSSH route, used when the connection has neither a password nor a key: `ssh` can use the running
+/// agent, which is how the Python backend authenticated. It picks a loopback port and keeps the child alive.
+pub async fn ssh_cli(bastion: &Bastion) -> Result<Running, ApiError> {
+    if bastion.host.trim().is_empty() {
+        return Err(bad_request("the SSH bastion has no host"));
+    }
+    let probe = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|error| internal("SSH tunnel", error))?;
+    let port = probe
+        .local_addr()
+        .map_err(|error| internal("SSH tunnel", error))?
+        .port();
+    drop(probe);
+
+    let suffix: String = bastion.host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let log_path = std::env::temp_dir().join(format!("dbdesk-ssh-{suffix}.log"));
+    let file = std::fs::File::create(&log_path).map_err(|error| internal("SSH tunnel", error))?;
+    let mut command = tokio::process::Command::new("ssh");
+    command.args([
+        "-N",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=8",
+        "-p",
+        &bastion.port.to_string(),
+    ]);
+    if !bastion.key_path.trim().is_empty() {
+        command.arg("-i").arg(expand_tilde(bastion.key_path.trim()));
+    }
+    command
+        .arg("-L")
+        .arg(format!(
+            "127.0.0.1:{port}:{}:{}",
+            bastion.target_host, bastion.target_port
+        ))
+        .arg(format!("{}@{}", bastion.user, bastion.host))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(file))
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|error| internal("SSH tunnel", error))?;
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| internal("SSH tunnel", error))? {
+            let detail = log_tail(&log_path);
+            return Err(bad_request(format!("SSH tunnel failed ({status}){detail}")));
+        }
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return Ok(Running { port, task: None, child: Some(child), via_loopback: true });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill().await;
+            return Err(bad_request("SSH tunnel did not open in time"));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
 }
 
 /// Run an operator-supplied command (SSM port forwarding, cloudflared, a bastion script, ...) and wait for the

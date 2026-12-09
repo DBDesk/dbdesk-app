@@ -6010,6 +6010,18 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                       onChange: set('ssh_key')
                     })
                   }),
+                  jsx(Field, {
+                    label: 'SSH key passphrase (optional)',
+                    hint: draft.ssh_key_passphrase_set
+                      ? 'Leave blank to keep the saved passphrase.'
+                      : 'Only needed for an encrypted private key.',
+                    children: jsx(Input, {
+                      type: 'password',
+                      value: draft.ssh_key_passphrase || '',
+                      placeholder: draft.ssh_key_passphrase_set ? '••••••••' : '',
+                      onChange: set('ssh_key_passphrase')
+                    })
+                  }),
                   jsx('div', {
                     className: 'text-[10px] leading-4 text-(--ui-text-tertiary)',
                     children:
@@ -6333,6 +6345,8 @@ function emptyDraft() {
     ssh_user: '',
     ssh_port: 22,
     ssh_key: '',
+    ssh_key_passphrase: '',
+    ssh_key_passphrase_set: false,
     ssh_password: '',
     ssh_password_set: false,
     mcp_server: '',

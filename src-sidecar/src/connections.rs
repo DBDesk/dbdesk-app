@@ -204,6 +204,13 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
     connection.password_enc = existing.map(|c| c.password_enc.clone()).unwrap_or_default();
     connection.ssh_password = ssh_password;
     connection.ssh_password_enc = existing.map(|c| c.ssh_password_enc.clone()).unwrap_or_default();
+    connection.ssh_key_passphrase = match body.get("ssh_key_passphrase") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => existing.and_then(|connection| connection.ssh_key_passphrase.clone()),
+    };
+    connection.ssh_key_passphrase_enc = existing
+        .map(|c| c.ssh_key_passphrase_enc.clone())
+        .unwrap_or_default();
     connection.readonly = flag(body, existing, "readonly");
     connection.production = flag(body, existing, "production");
     connection.group = pick(body, existing, "group");
@@ -299,6 +306,18 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
         let zone = pick(body, existing, "storage_tz").chars().take(64).collect::<String>();
         if zone.is_empty() { "UTC".to_string() } else { zone }
     };
+    if !connection.display_tz.is_empty() && connection.display_tz.parse::<chrono_tz::Tz>().is_err() {
+        return Err(bad_request(format!(
+            "unknown timezone '{}'; use an IANA name like Asia/Kuala_Lumpur",
+            connection.display_tz
+        )));
+    }
+    if connection.storage_tz.parse::<chrono_tz::Tz>().is_err() {
+        return Err(bad_request(format!(
+            "unknown storage timezone '{}'; use an IANA name like UTC",
+            connection.storage_tz
+        )));
+    }
     connection.db_labels = match body.get("db_labels").and_then(Value::as_object) {
         Some(labels) => labels
             .iter()
@@ -365,6 +384,9 @@ pub fn save(store: &mut Store, body: &Map<String, Value>) -> Result<Value, ApiEr
         return Err(bad_request(format!("no connection with id {requested_id}")));
     }
     let connection = prepare(existing.as_ref(), body)?;
+    if let Some((status, detail)) = crate::server_mode::stored_connection_violation(&connection) {
+        return Err(crate::ApiError(status, detail));
+    }
     let mut list = existing_list
         .into_iter()
         .filter(|entry| entry.id != connection.id)
@@ -427,6 +449,8 @@ pub fn public(connection: &Connection) -> Value {
         "tunnel_timeout": connection.tunnel_timeout,
         "has_password": !connection.password_enc.is_empty() || connection.password.is_some(),
         "ssh_password_set": !connection.ssh_password_enc.is_empty() || connection.ssh_password.is_some(),
+        "ssh_key_passphrase_set": !connection.ssh_key_passphrase_enc.is_empty()
+            || connection.ssh_key_passphrase.is_some(),
     })
 }
 

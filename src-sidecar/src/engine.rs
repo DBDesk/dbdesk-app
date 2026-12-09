@@ -52,8 +52,9 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
         "influxdb3" => rest_http::influx::tree(&rest(connection)?).await,
         "libsql" => rest_http::libsql::tree(&rest(connection)?).await,
         "mongodb" => {
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::tree(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -108,8 +109,9 @@ pub async fn columns(
         "influxdb3" => rest_http::influx::columns(&rest(connection)?, schema, table).await,
         "libsql" => rest_http::libsql::columns(&rest(connection)?, table).await,
         "mongodb" => {
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::columns(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -197,8 +199,9 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         "libsql" => rest_http::libsql::rows(&rest(connection)?, query).await,
         "mongodb" => {
             let filter = crate::filters::mongo_filter(query.filters)?;
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::rows(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -239,11 +242,16 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         }
         "redis" => {
             let pattern = crate::filters::redis_pattern(query.filters);
+            let schema = if query.schema.trim().is_empty() {
+                format!("db{}", connection.redis_db)
+            } else {
+                query.schema.to_string()
+            };
             nosql::redis_kind::rows(
                 &connection.host,
                 connection.port,
                 connection.password.clone().unwrap_or_default().as_str(),
-                query.schema,
+                &schema,
                 &pattern,
                 query.limit,
                 query.offset,
@@ -284,8 +292,9 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
         "influxdb3" => rest_http::influx::query(&rest(connection)?, sql, limit).await,
         "libsql" => rest_http::libsql::query(&rest(connection)?, sql, limit).await,
         "mongodb" => {
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::query(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -323,6 +332,7 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
                 &connection.host,
                 connection.port,
                 connection.password.clone().unwrap_or_default().as_str(),
+                connection.redis_db,
                 sql,
                 limit,
                 connection.readonly,
@@ -825,6 +835,12 @@ pub mod mssql {
         ));
         // a self-signed certificate on a LAN server is the normal case; the connection is still encrypted
         config.trust_cert();
+        match connection.encryption.to_ascii_lowercase().as_str() {
+            "off" => config.encryption(tiberius::EncryptionLevel::NotSupported),
+            "request" => config.encryption(tiberius::EncryptionLevel::On),
+            "require" => config.encryption(tiberius::EncryptionLevel::Required),
+            _ => {}
+        }
         if !connection.database.is_empty() {
             config.database(&connection.database);
         }

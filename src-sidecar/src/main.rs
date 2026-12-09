@@ -31,6 +31,7 @@ mod server_mode;
 mod state;
 mod store;
 mod tableplus;
+mod timezone;
 mod transfer;
 mod tunnel;
 
@@ -230,6 +231,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
     )
     .await?;
     decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     Ok(Json(json!({
         "columns": page.columns,
         "rows": page.rows,
@@ -307,6 +309,9 @@ async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api
     };
     // Test the form on screen, not the version last saved: the draft's fields are laid over the stored ones.
     let mut connection = connections::prepare(existing.as_ref(), &object)?;
+    if let Some((status, detail)) = server_mode::stored_connection_violation(&connection) {
+        return Err(ApiError(status, detail));
+    }
     if connection.kind == "mcp" && !connection.mcp_url.trim().is_empty() {
         match mcp::access_token(&app.store, &app.store.data_dir(), &connection.mcp_url).await {
             Ok(token) if !token.is_empty() => connection.token = Some(token),
@@ -563,6 +568,7 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
     )
     .await?;
     decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     let truncated = page.rows.len() as i64 > limit;
     let rows: Vec<Vec<Value>> = page.rows.into_iter().take(limit as usize).collect();
     let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
@@ -1186,6 +1192,12 @@ struct TunnelBody {
 
 /// Open the tunnel a connection names: its custom command when set, otherwise its SSH bastion.
 async fn open_connection_tunnel(connection: &Connection) -> Result<tunnel::Running, ApiError> {
+    if server_mode::server_mode() && !server_mode::tunnels_allowed() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "SSH tunnels and custom tunnel commands are disabled on this server".to_string(),
+        ));
+    }
     if !connection.tunnel_command.trim().is_empty() {
         return tunnel::command(connection).await;
     }
@@ -1195,16 +1207,21 @@ async fn open_connection_tunnel(connection: &Connection) -> Result<tunnel::Runni
             connection.name
         )));
     }
-    tunnel::open(tunnel::Bastion {
+    let bastion = tunnel::Bastion {
         host: connection.ssh_host.clone(),
         port: if connection.ssh_port == 0 { 22 } else { connection.ssh_port },
         user: connection.ssh_user.clone(),
         password: connection.ssh_password.clone().unwrap_or_default(),
         key_path: connection.ssh_key.clone(),
+        key_passphrase: connection.ssh_key_passphrase.clone().unwrap_or_default(),
         target_host: connection.host.clone(),
         target_port: connection.port.clamp(1, 65_535) as u16,
-    })
-    .await
+    };
+    if bastion.key_path.trim().is_empty() && bastion.password.is_empty() {
+        tunnel::ssh_cli(&bastion).await
+    } else {
+        tunnel::open(bastion).await
+    }
 }
 
 /// `POST /api/tunnel` — open the forward for a connection and remember it. Later calls for that connection are
@@ -1255,6 +1272,12 @@ async fn with_tunnel(app: &App, id: &str, mut connection: Connection) -> Result<
     {
         return Ok(connection);
     }
+    if server_mode::server_mode() && !server_mode::tunnels_allowed() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "SSH tunnels and custom tunnel commands are disabled on this server".to_string(),
+        ));
+    }
     let (port, via_loopback) = match live_tunnel(app, id, &connection).await {
         Some(info) => info,
         None => {
@@ -1280,6 +1303,9 @@ async fn with_tunnel(app: &App, id: &str, mut connection: Connection) -> Result<
 /// The connection as it should be reached right now: through the forward when one is open.
 async fn connectable(app: &App, id: &str) -> Result<Connection, ApiError> {
     let mut connection = app.store.connection(id).map_err(internal)?;
+    if let Some((status, detail)) = server_mode::stored_connection_violation(&connection) {
+        return Err(ApiError(status, detail));
+    }
     // An MCP access token expires (usually after an hour), and `Store::connection` is synchronous, so it only
     // hands back a still-valid one. Resolving it here — on the request path, where awaiting is allowed — is what
     // makes "Authorize once — tokens refresh automatically" true. Without this the expired token was dropped,
@@ -1435,6 +1461,7 @@ async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer:
         engine::run(&connection, &database, query.sql.trim(), limit).await?
     };
     decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
     let body = match format {
         transfer::Format::Csv => transfer::to_csv(&names, &page.rows),
@@ -1567,6 +1594,7 @@ async fn run_query(State(app): State<App>, Json(body): Json<QueryBody>) -> Api<V
     let started = Instant::now();
     let mut page = engine::run(&connection, &database, &sql, limit).await?;
     decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     let elapsed = started.elapsed().as_millis() as u64;
     // the history panel is built from what was actually run, not from what was typed and abandoned
     let _ = state::push_history(

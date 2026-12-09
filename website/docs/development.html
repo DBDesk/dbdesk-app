@@ -104,6 +104,7 @@
 <h2 id="tests">Tests</h2>
 <pre><code class="language-bash">npm --prefix ui run build
 python -m unittest discover -s tests -v
+npm --prefix ui run test:e2e
 </code></pre>
 <p>The smoke test drives the real FastAPI app with an in-memory/temporary SQLite
 database, so no server is required.</p>
