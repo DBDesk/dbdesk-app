@@ -8,7 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 struct Server(Mutex<Option<Child>>);
 
@@ -387,6 +388,40 @@ fn main() {
                 .unwrap_or_else(|_| default_home());
             std::fs::create_dir_all(&home).ok();
             app.manage(Server(Mutex::new(None)));
+
+            // Cmd+W belongs to the active tab, not the window. The system menu normally owns that key
+            // equivalent, so replace the default menu item with one that tells the window to close a tab.
+            #[cfg(target_os = "macos")]
+            {
+                let close_tab = MenuItemBuilder::with_id("dbdesk-close-tab", "Close Tab")
+                    .accelerator("CmdOrCtrl+W")
+                    .build(app)?;
+                let quit = PredefinedMenuItem::quit(app, None)?;
+                let app_menu = SubmenuBuilder::new(app, "DB Desk")
+                    .item(&quit)
+                    .build()?;
+                let edit_menu = SubmenuBuilder::new(app, "Edit")
+                    .item(&PredefinedMenuItem::undo(app, None)?)
+                    .item(&PredefinedMenuItem::redo(app, None)?)
+                    .separator()
+                    .item(&PredefinedMenuItem::cut(app, None)?)
+                    .item(&PredefinedMenuItem::copy(app, None)?)
+                    .item(&PredefinedMenuItem::paste(app, None)?)
+                    .item(&PredefinedMenuItem::select_all(app, None)?)
+                    .build()?;
+                let file_menu = SubmenuBuilder::new(app, "File")
+                    .item(&close_tab)
+                    .build()?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&app_menu, &edit_menu, &file_menu])
+                    .build()?;
+                app.set_menu(menu)?;
+                app.on_menu_event(|app, event| {
+                    if event.id() == "dbdesk-close-tab" {
+                        let _ = app.emit("dbdesk-close-tab", ());
+                    }
+                });
+            }
 
             // Show the splash immediately, then start the sidecar off-thread and
             // navigate the same window once it accepts connections.

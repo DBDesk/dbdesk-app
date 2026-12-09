@@ -322,6 +322,26 @@ function TitleBar() {
 
 function Shell() {
   useNativeNotifications()
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__) return undefined
+    let unlisten
+    let alive = true
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen('dbdesk-close-tab', () => {
+          window.dispatchEvent(new CustomEvent('dbdesk-close-tab'))
+        })
+      )
+      .then((stop) => {
+        if (alive) unlisten = stop
+        else stop()
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+      if (unlisten) unlisten()
+    }
+  }, [])
   const [view, setView] = useState('connections')
   const [startNew, setStartNew] = useState(false)
   const [generation, setGeneration] = useState(0)

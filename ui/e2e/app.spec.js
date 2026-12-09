@@ -1,6 +1,19 @@
 import { expect, test } from '@playwright/test'
 
+// Each test starts from a clean window state: tabs, the active connection and column order live in the sidecar,
+// so without this one test's filter/reorder leaks into the next.
+async function resetUi(page) {
+  await page.request.post('/api/ui-state', {
+    data: {
+      'dbdesk.tabs.v1': '{}',
+      'dbdesk.openConnections': '[]',
+      'dbdesk.activeConnection': ''
+    }
+  })
+}
+
 async function openPeople(page) {
+  await resetUi(page)
   await page.goto('/')
   await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })
   await page.getByText('E2E SQLite').first().click()
@@ -24,6 +37,20 @@ test('a varchar filter is applied by the backend', async ({ page }) => {
   await expect(page.locator('tbody')).not.toContainText('Siti')
 })
 
+test('an IN filter matches any of its values', async ({ page }) => {
+  await openPeople(page)
+  await page.locator('button[title="Filter rows"]').click()
+  await page.getByRole('combobox', { name: 'Filter column or raw SQL' }).selectOption('col:name')
+  await page.getByTitle('Operator').selectOption('in')
+  await page.getByPlaceholder('value1, value2, …').fill('Ali, Bob')
+  await page.getByRole('button', { name: 'Apply', exact: true }).click()
+
+  await expect(page.locator('tbody tr')).toHaveCount(2)
+  await expect(page.locator('tbody')).toContainText('Ali')
+  await expect(page.locator('tbody')).toContainText('Bob')
+  await expect(page.locator('tbody')).not.toContainText('Siti')
+})
+
 test('the cell viewer names the column the user clicked after a reorder', async ({ page }) => {
   await openPeople(page)
   // The payload's order is id, name, reference_generated, created_on. Drag the reference column to the front so
@@ -40,6 +67,7 @@ test('the cell viewer names the column the user clicked after a reorder', async 
 })
 
 test('the timezone fields offer a searchable IANA list', async ({ page }) => {
+  await resetUi(page)
   await page.goto('/')
   await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })
   await page.getByText('New connection').click()
@@ -49,7 +77,15 @@ test('the timezone fields offer a searchable IANA list', async ({ page }) => {
   await expect(zones.first()).toBeVisible()
 })
 
+test('the close-tab event closes the active tab, not the window', async ({ page }) => {
+  await openPeople(page)
+  await expect(page.getByRole('button', { name: 'Close tab' })).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('dbdesk-close-tab')))
+  await expect(page.locator('th[data-col="name"]')).toHaveCount(0)
+})
+
 test('typing smart quotes in a tunnel command stores straight quotes', async ({ page }) => {
+  await resetUi(page)
   await page.goto('/')
   await expect(page.getByText('E2E SQLite').first()).toBeVisible({ timeout: 15_000 })
   await page.getByText('New connection').click()

@@ -47,6 +47,18 @@ fn literal(dialect: &str, value: &str) -> String {
     format!("'{escaped}'")
 }
 
+/// `in` takes a comma-separated list, optionally wrapped in parentheses. Quotes around a value are a visual
+/// affordance, not part of the value: `('Ali', 'Siti')` and `Ali, Siti` mean the same list.
+fn in_values(raw: &str) -> Vec<String> {
+    raw.trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split(',')
+        .map(|value| value.trim().trim_matches('\'').trim_matches('"').to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
 fn like_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
@@ -108,6 +120,19 @@ pub fn where_clause(dialect: &str, filters: &[Value]) -> Result<String, ApiError
                     _ => format!("%{escaped}"),
                 };
                 clauses.push(text_match(&dialect, &target, &op, &value, &pattern, insensitive)?);
+            }
+            "in" | "notin" => {
+                let values = in_values(&value);
+                if values.is_empty() {
+                    continue;
+                }
+                let list = values
+                    .iter()
+                    .map(|value| literal(&dialect, value))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let operator = if op == "in" { "IN" } else { "NOT IN" };
+                clauses.push(format!("{target} {operator} ({list})"));
             }
             "eq" | "neq" | "gt" | "lt" | "gte" | "lte" => {
                 let compare = match op.as_str() {
@@ -265,6 +290,16 @@ pub fn mongo_filter(filters: &[Value]) -> Result<String, ApiError> {
                 }
                 regex
             }
+            "in" | "notin" => {
+                let values: Vec<Value> = in_values(value.as_str().unwrap_or(""))
+                    .into_iter()
+                    .map(|item| serde_json::from_str(&item).unwrap_or(Value::String(item)))
+                    .collect();
+                if values.is_empty() {
+                    continue;
+                }
+                if op == "in" { json!({ "$in": values }) } else { json!({ "$nin": values }) }
+            }
             "eq" | "neq" | "gt" | "lt" | "gte" | "lte" => {
                 let operator = match op.as_str() {
                     "eq" => None,
@@ -363,6 +398,20 @@ mod tests {
         let raw = vec![json!({ "mode": "raw", "raw": "{\"age\":{\"$gt\":18}}" })];
         assert_eq!(mongo_filter(&raw).unwrap(), "{\"age\":{\"$gt\":18}}");
         assert_eq!(redis_pattern(&raw), "{\"age\":{\"$gt\":18}}");
+    }
+
+    #[test]
+    fn an_in_list_is_quoted_per_value() {
+        let filters = vec![json!({
+            "mode": "column", "column": "name", "op": "in", "value": "Ali, 'Siti'"
+        })];
+        assert_eq!(
+            where_clause("postgres", &filters).unwrap(),
+            "\"name\" IN ('Ali', 'Siti')"
+        );
+        let mongo = mongo_filter(&filters).unwrap();
+        assert!(mongo.contains("\"$in\""), "{mongo}");
+        assert!(mongo.contains("\"Ali\""), "{mongo}");
     }
 
     #[test]

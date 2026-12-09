@@ -40,7 +40,7 @@ PY
 # Reuse the release binary CI already built for the Rust tests; a cold debug build with bundled DuckDB can
 # outlast Playwright's web-server window.
 BIN="$ROOT/src-sidecar/target/release/dbdesk-sidecar"
-if [ ! -x "$BIN" ]; then
+if [ ! -x "$BIN" ] || find "$ROOT/src-sidecar/src" "$ROOT/src-sidecar/Cargo.toml" -newer "$BIN" | grep -q .; then
   cargo build --release --manifest-path "$ROOT/src-sidecar/Cargo.toml" --quiet
 fi
 (cd "$ROOT" && DBDESK_HOME="$HOME_DIR" DBDESK_PORT="$PORT" \

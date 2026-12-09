@@ -929,6 +929,8 @@ function filterOperatorOptions(type) {
     ['lt', '<'],
     ['gte', '\u2265'],
     ['lte', '\u2264'],
+    ['in', 'in'],
+    ['notin', 'not in'],
     ['isnull', 'is null'],
     ['notnull', 'is not null']
   ]
@@ -8428,6 +8430,36 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     }
   }
 
+  // Cmd+W closes the active tab, not the window. The macOS menu item emits `dbdesk-close-tab`; the keydown
+  // path is the fallback when the window is not hosted by Tauri. The guard stops a double close if both fire.
+  const closeTabRef = useRef(null)
+  closeTabRef.current = closeTab
+  const activeTabIdRef = useRef(null)
+  activeTabIdRef.current = activeTabId
+  const closeGuard = useRef(false)
+  useEffect(() => {
+    const close = () => {
+      if (closeGuard.current || !activeTabIdRef.current) return
+      closeGuard.current = true
+      setTimeout(() => {
+        closeGuard.current = false
+      }, 100)
+      closeTabRef.current(activeTabIdRef.current)
+    }
+    const onKey = (event) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'w' || !activeTabIdRef.current) return
+      event.preventDefault()
+      close()
+    }
+    window.addEventListener('dbdesk-close-tab', close)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('dbdesk-close-tab', close)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
+
   const followFk = (fk, value) => {
     openTab(fk.schema, fk.table, {
       filters: [{ column: fk.column, op: 'eq', value }],
@@ -9296,6 +9328,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       lt: '<',
       gte: '≥',
       lte: '≤',
+      in: 'in',
+      notin: 'not in',
       isnull: 'is null',
       notnull: 'is not null'
     })[op] || op
@@ -10548,7 +10582,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                             disabled: ['isnull', 'notnull'].includes(
                                               filter.op
                                             ),
-                                            placeholder: 'value',
+                                            placeholder: ['in', 'notin'].includes(filter.op)
+                                              ? 'value1, value2, …'
+                                              : 'value',
                                             onChange: (event) =>
                                               updateFilter(index, {
                                                 value: event.target.value
