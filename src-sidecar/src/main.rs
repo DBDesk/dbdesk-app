@@ -30,6 +30,7 @@ mod oracle;
 mod rest_http;
 mod server_mode;
 mod state;
+mod ssh_config;
 mod store;
 mod tableplus;
 mod timezone;
@@ -403,6 +404,52 @@ async fn backup_import(State(app): State<App>, Json(body): Json<Value>) -> Api<V
     let answer = bundle::import_backup(&mut store, bundle, passphrase, preview)?;
     app.store.reload();
     Ok(Json(answer))
+}
+
+async fn ssh_config_hosts() -> Api<Value> {
+    let hosts = ssh_config::read_config();
+    Ok(Json(json!({ "hosts": hosts })))
+}
+
+async fn connection_databases_draft(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let mut object = body.as_object().cloned().unwrap_or_default();
+    let id = object.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let existing = if id.is_empty() {
+        None
+    } else {
+        Some(app.store.connection(&id).map_err(internal)?)
+    };
+    // A draft that has not named a database cannot be listed without one, so the probe connects to the
+    // maintenance database the family provides. Saving still requires a name; this only reads the list.
+    let family = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(engine::family)
+        .unwrap_or("postgres");
+    // Engines with no list to give answer with an empty one instead of a validation error.
+    if !matches!(family, "postgres" | "mysql" | "mssql" | "clickhouse") {
+        return Ok(Json(json!({ "databases": [] })));
+    }
+    let named = object.get("dbname").and_then(Value::as_str).map(|name| !name.trim().is_empty()).unwrap_or(false);
+    if !named {
+        let maintenance = match family {
+            "postgres" => "postgres",
+            "clickhouse" => "default",
+            "mssql" => "master",
+            // SHOW DATABASES needs no schema, but the connection still has to name one: `mysql` always exists.
+            "mysql" => "mysql",
+            _ => "",
+        };
+        if !maintenance.is_empty() {
+            object.insert("dbname".to_string(), Value::String(maintenance.to_string()));
+        }
+    }
+    let connection = connections::prepare(existing.as_ref(), &object)?;
+    if let Some((status, detail)) = server_mode::stored_connection_violation(&connection) {
+        return Err(ApiError(status, detail));
+    }
+    let databases = connections::databases(&connection).await?;
+    Ok(Json(json!({ "databases": databases })))
 }
 
 async fn connection_databases(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
@@ -2027,7 +2074,9 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/import", post(bundle_import))
         .route("/api/backup/export", post(backup_export))
         .route("/api/backup/import", post(backup_import))
+        .route("/api/ssh/config", get(ssh_config_hosts))
         .route("/api/connections/test", post(connection_test))
+        .route("/api/connections/databases", post(connection_databases_draft))
         .route("/api/connections/{id}/databases", get(connection_databases))
         .route("/api/connections/{id}/activity", get(connection_activity))
         .route("/api/connections/{id}/ddl", get(connection_ddl))

@@ -5081,7 +5081,58 @@ function straightenPunctuation(value) {
     .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
 }
 
-function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
+/**
+ * The connection form, mounted from the connections list rather than from inside a workspace.
+ *
+ * Same component the workspace uses; what changes is where it is mounted. The list stays behind it, so editing a
+ * connection no longer swaps the page out from under the person doing the editing.
+ */
+export function ConnectionSheet({ connectionId = '', startNew = false, onClose, onSaved }) {
+  const [draft, setDraft] = useState(startNew ? emptyDraft() : null)
+  const [groups, setGroups] = useState([])
+  const [hosts, setHosts] = useState([])
+
+  useEffect(() => {
+    let alive = true
+    rest('/connections')
+      .then((result) => {
+        if (!alive) return
+        const seenGroups = new Set()
+        const seenHosts = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+        for (const connection of result.connections || []) {
+          const group = (connection.group || '').trim()
+          if (group) seenGroups.add(group)
+          const host = (connection.host || '').trim()
+          if (host && !/^https?:\/\//i.test(host)) seenHosts.add(host)
+        }
+        setGroups([...seenGroups].sort((a, b) => a.localeCompare(b)))
+        setHosts([...seenHosts])
+        // There is no single-connection GET to read: the list is the source, and the entry it holds is the draft.
+        if (connectionId) {
+          const found = (result.connections || []).find((item) => item.id === connectionId)
+          if (found) setDraft(found)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [connectionId])
+
+  if (!draft) return null
+  return jsx(ConnectionDrawer, {
+    draft,
+    onDraft: setDraft,
+    onClose,
+    onSaved,
+    onDeleted: onClose,
+    onImported: onSaved,
+    groups,
+    hosts
+  })
+}
+
+function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported, groups = [], hosts = [] }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
@@ -5089,6 +5140,16 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   const [revealed, setRevealed] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const revealTimer = useRef(null)
+  const [detect, setDetect] = useState(null)
+  const [detectBusy, setDetectBusy] = useState(false)
+  const [sshHosts, setSshHosts] = useState([])
+  useEffect(() => {
+    // Read once, when the drawer opens: the file rarely changes under a running app, and an empty list simply
+    // means there is no ~/.ssh/config to offer.
+    rest('/ssh/config')
+      .then((result) => setSshHosts(Array.isArray(result.hosts) ? result.hosts : []))
+      .catch(() => setSshHosts([]))
+  }, [])
   const [mcpStatus, setMcpStatus] = useState(null)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpInspect, setMcpInspect] = useState(null)
@@ -5477,11 +5538,24 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
               }),
               jsx(Field, {
                 label: 'Group',
-                hint: 'Optional — groups connections in the sidebar.',
-                children: jsx(Input, {
-                  value: draft.group || '',
-                  placeholder: 'e.g. staging / production',
-                  onChange: set('group')
+                hint: 'Optional — groups connections in the sidebar. Pick one that exists, or type a new name.',
+                children: jsxs('div', {
+                  children: [
+                    jsx(Input, {
+                      key: 'input',
+                      value: draft.group || '',
+                      placeholder: 'e.g. staging / production',
+                      list: 'dbd-group-options',
+                      onChange: set('group')
+                    }),
+                    // A datalist is the honest control here: the browser offers the groups that already exist and
+                    // still lets the field hold anything typed into it, which is how a group gets created.
+                    jsxs('datalist', {
+                      key: 'options',
+                      id: 'dbd-group-options',
+                      children: groups.map((name) => jsx('option', { key: name, value: name }))
+                    })
+                  ]
                 })
               }),
               (draft.kind || 'postgres') === 'http'
@@ -5797,7 +5871,23 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         (draft.kind || 'postgres') === 'clickhouse'
                           ? 'Hostname or https:// URL. For Cloudflare use port 443 and SSL require.'
                           : undefined,
-                      children: jsx(Input, { value: draft.host || '', onChange: set('host') })
+                      children: jsxs('div', {
+                        children: [
+                          jsx(Input, {
+                            key: 'input',
+                            value: draft.host || '',
+                            list: 'dbd-host-options',
+                            onChange: set('host')
+                          }),
+                          // localhost, loopback, and the hosts already in use. Free text stays free: a remote host
+                          // is typed, not chosen from a list that cannot know it.
+                          jsxs('datalist', {
+                            key: 'options',
+                            id: 'dbd-host-options',
+                            children: hosts.map((name) => jsx('option', { key: name, value: name }))
+                          })
+                        ]
+                      })
                     }),
               jsxs('div', {
                 className:
@@ -5819,19 +5909,87 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         : (draft.kind || 'postgres') === 'mcp'
                           ? 'Display name only. The chosen tool determines the real database; if the tool needs a database argument, add it to Extra arguments.'
                           : undefined,
-                    children: jsx(Input, {
-                      value: draft.dbname || '',
-                      placeholder:
-                        (draft.kind || 'postgres') === 'sqlite'
-                          ? '/root/data/app.db'
-                          : (draft.kind || 'postgres') === 'mongodb'
-                            ? 'mydb'
-                            : (draft.kind || 'postgres') === 'redis'
-                              ? '0'
-                              : undefined,
-                      onChange: set('dbname')
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx(Input, {
+                          key: 'input',
+                          value: draft.dbname || '',
+                          placeholder:
+                            (draft.kind || 'postgres') === 'sqlite'
+                              ? '/root/data/app.db'
+                              : (draft.kind || 'postgres') === 'mongodb'
+                                ? 'mydb'
+                                : (draft.kind || 'postgres') === 'redis'
+                                  ? '0'
+                                  : undefined,
+                          onChange: set('dbname')
+                        }),
+                        // The server already knows its own databases; asking it beats guessing a name. Disabled for
+                        // the file engines and for anything that has no list to give.
+                        ['sqlite', 'duckdb', 'mcp', 'http', 'redis', 'mongodb'].includes(draft.kind || 'postgres')
+                          ? null
+                          : jsx(Button, {
+                              key: 'detect',
+                              variant: 'outline',
+                              size: 'sm',
+                              title: 'Ask the server which databases exist',
+                              disabled: detectBusy,
+                              onClick: async () => {
+                                setDetectBusy(true)
+                                setDetect(null)
+                                try {
+                                  const result = await rest('/connections/databases', {
+                                    method: 'POST',
+                                    body: { ...draft, dbname: '' }
+                                  })
+                                  const names = Array.isArray(result.databases) ? result.databases : []
+                                  setDetect(
+                                    names.length
+                                      ? names
+                                      : ['(the server returned no databases — check the user’s permissions)']
+                                  )
+                                } catch (problem) {
+                                  setDetect([String(problem.message || problem)])
+                                } finally {
+                                  setDetectBusy(false)
+                                }
+                              },
+                              children: detectBusy ? '…' : 'List'
+                            })
+                      ]
                     })
                   }),
+                  detect
+                    ? jsxs('div', {
+                        key: 'detected',
+                        className: 'col-span-full flex flex-wrap items-center gap-1',
+                        children: [
+                          jsx('span', {
+                            key: 'label',
+                            className: 'text-[11px] text-(--ui-text-meta)',
+                            children: 'Databases:'
+                          }),
+                          ...detect.map((name) =>
+                            jsx(
+                              'button',
+                              {
+                                key: name,
+                                type: 'button',
+                                className:
+                                  'rounded-[3px] border border-(--ui-stroke-secondary) px-1.5 py-0.5 text-[11px] hover:bg-accent',
+                                onClick: () => {
+                                  set('dbname')(name)
+                                  setDetect(null)
+                                },
+                                children: name
+                              },
+                              name
+                            )
+                          )
+                        ]
+                      })
+                    : null,
                   ['sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                     ? null
                     : jsx(Field, {
@@ -6048,6 +6206,46 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     className: 'text-[11px] font-medium text-(--ui-text-tertiary)',
                     children: 'SSH tunnel (optional)'
                   }),
+                  sshHosts.length
+                    ? jsxs('div', {
+                        className: 'flex flex-col gap-1',
+                        children: [
+                          jsx('div', {
+                            className: 'text-[11px] text-(--ui-text-meta)',
+                            children: 'From ~/.ssh/config'
+                          }),
+                          jsx('select', {
+                            className:
+                              'h-8 w-full min-w-0 rounded-[3px] border border-(--ui-stroke-secondary) bg-background px-2 text-xs',
+                            value: '',
+                            onChange: (event) => {
+                              const picked = sshHosts.find((host) => host.alias === event.target.value)
+                              if (!picked) return
+                              // russh does not read the config, so the alias is resolved here: hostname, port, user,
+                              // and the key the config names, if any.
+                              onDraft({
+                                ...draft,
+                                ssh_host: picked.host,
+                                ssh_port: picked.port || 22,
+                                ssh_user: picked.user || 'root',
+                                ssh_key: picked.identity_file || draft.ssh_key || ''
+                              })
+                              event.target.value = ''
+                            },
+                            children: [
+                              jsx('option', { key: 'none', value: '', children: 'Pick a host…' }),
+                              ...sshHosts.map((host) =>
+                                jsx('option', {
+                                  key: host.alias,
+                                  value: host.alias,
+                                  children: `${host.alias} — ${host.user}@${host.host}:${host.port}`
+                                })
+                              )
+                            ]
+                          })
+                        ]
+                      })
+                    : null,
                   jsxs('div', {
                     className: 'dbd-grid-2',
                     children: [
@@ -6083,11 +6281,31 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                   }),
                   jsx(Field, {
                     label: 'SSH private key (optional)',
-                    hint: 'Path to an OpenSSH key; it replaces the password when set.',
-                    children: jsx(Input, {
-                      value: draft.ssh_key || '',
-                      placeholder: '~/.ssh/id_ed25519',
-                      onChange: set('ssh_key')
+                    hint: 'Path to an OpenSSH key; it replaces the password when set. Type it, or pick the file.',
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx(Input, {
+                          key: 'path',
+                          value: draft.ssh_key || '',
+                          placeholder: '~/.ssh/id_ed25519',
+                          onChange: set('ssh_key')
+                        }),
+                        // Picking beats typing a path, but only the desktop window can open a native picker; in a
+                        // browser tab the field stays a plain input.
+                        typeof window !== 'undefined' && window.__TAURI_INTERNALS__
+                          ? jsx(Button, {
+                              key: 'pick',
+                              variant: 'outline',
+                              size: 'sm',
+                              title: 'Choose the key file',
+                              onClick: () => pickFilePath('Choose an SSH private key').then((picked) => {
+                                if (picked) set('ssh_key')(picked)
+                              }),
+                              children: jsx(Codicon, { name: 'folder-opened' })
+                            })
+                          : null
+                      ]
                     })
                   }),
                   jsx(Field, {
@@ -7434,6 +7652,21 @@ function ViewSwitcher({ tab, onTab, kind }) {
       )
     )
   })
+}
+
+/**
+ * Ask the desktop shell for a path. The dialog plugin is desktop-only: in a browser tab there is no native picker
+ * and no absolute path to give the engine, so the caller keeps its plain text field and this resolves to ''.
+ */
+async function pickFilePath(title) {
+  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return ''
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const picked = await open({ multiple: false, directory: false, title })
+    return typeof picked === 'string' ? picked : ''
+  } catch {
+    return ''
+  }
 }
 
 export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
@@ -9825,6 +10058,26 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
     setDraft({ ...emptyDraft(), ...connection, password: '' })
   }
 
+  // The group names that already exist, alphabetically, for the drawer's suggestion list.
+  const knownGroups = useMemo(() => {
+    const seen = new Set()
+    for (const connection of connections) {
+      const name = (connection.group || '').trim()
+      if (name) seen.add(name)
+    }
+    return [...seen].sort((a, b) => a.localeCompare(b))
+  }, [connections])
+
+  // Hosts worth suggesting: the two loopbacks, the Docker bridge, and whatever is already in the list.
+  const knownHosts = useMemo(() => {
+    const seen = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+    for (const connection of connections) {
+      const name = (connection.host || '').trim()
+      if (name && !/^https?:\/\//i.test(name)) seen.add(name)
+    }
+    return [...seen]
+  }, [connections])
+
   const groupedConnections = useMemo(() => {
     const map = new Map()
     for (const conn of connections) {
@@ -10042,8 +10295,8 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
                 key: 'home',
                 variant: 'ghost',
                 size: 'sm',
-                title: 'All connections',
-                onClick: onHome,
+                title: 'Close all connections',
+                onClick: closeAllConnections,
                 children: jsx(Codicon, { name: 'chevron-left' })
               })
             : null,
@@ -12910,7 +13163,9 @@ jsxs('div', {
             onClose: () => setDraft(null),
             onSaved,
             onDeleted,
-            onImported: onTablePlusImported
+            onImported: onTablePlusImported,
+            groups: knownGroups,
+            hosts: knownHosts
           })
         : null
     ]
