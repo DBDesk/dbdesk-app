@@ -6082,11 +6082,31 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                   }),
                   jsx(Field, {
                     label: 'SSH private key (optional)',
-                    hint: 'Path to an OpenSSH key; it replaces the password when set.',
-                    children: jsx(Input, {
-                      value: draft.ssh_key || '',
-                      placeholder: '~/.ssh/id_ed25519',
-                      onChange: set('ssh_key')
+                    hint: 'Path to an OpenSSH key; it replaces the password when set. Type it, or pick the file.',
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx(Input, {
+                          key: 'path',
+                          value: draft.ssh_key || '',
+                          placeholder: '~/.ssh/id_ed25519',
+                          onChange: set('ssh_key')
+                        }),
+                        // Picking beats typing a path, but only the desktop window can open a native picker; in a
+                        // browser tab the field stays a plain input.
+                        typeof window !== 'undefined' && window.__TAURI_INTERNALS__
+                          ? jsx(Button, {
+                              key: 'pick',
+                              variant: 'outline',
+                              size: 'sm',
+                              title: 'Choose the key file',
+                              onClick: () => pickFilePath('Choose an SSH private key').then((picked) => {
+                                if (picked) set('ssh_key')(picked)
+                              }),
+                              children: jsx(Codicon, { name: 'folder-opened' })
+                            })
+                          : null
+                      ]
                     })
                   }),
                   jsx(Field, {
@@ -7433,6 +7453,21 @@ function ViewSwitcher({ tab, onTab, kind }) {
       )
     )
   })
+}
+
+/**
+ * Ask the desktop shell for a path. The dialog plugin is desktop-only: in a browser tab there is no native picker
+ * and no absolute path to give the engine, so the caller keeps its plain text field and this resolves to ''.
+ */
+async function pickFilePath(title) {
+  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return ''
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const picked = await open({ multiple: false, directory: false, title })
+    return typeof picked === 'string' ? picked : ''
+  } catch {
+    return ''
+  }
 }
 
 export function DbDesk({ onHome, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
