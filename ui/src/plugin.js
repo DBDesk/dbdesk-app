@@ -5080,7 +5080,7 @@ function straightenPunctuation(value) {
     .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
 }
 
-function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
+function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported, groups = [] }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
@@ -5476,11 +5476,24 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
               }),
               jsx(Field, {
                 label: 'Group',
-                hint: 'Optional — groups connections in the sidebar.',
-                children: jsx(Input, {
-                  value: draft.group || '',
-                  placeholder: 'e.g. staging / production',
-                  onChange: set('group')
+                hint: 'Optional — groups connections in the sidebar. Pick one that exists, or type a new name.',
+                children: jsxs('div', {
+                  children: [
+                    jsx(Input, {
+                      key: 'input',
+                      value: draft.group || '',
+                      placeholder: 'e.g. staging / production',
+                      list: 'dbd-group-options',
+                      onChange: set('group')
+                    }),
+                    // A datalist is the honest control here: the browser offers the groups that already exist and
+                    // still lets the field hold anything typed into it, which is how a group gets created.
+                    jsxs('datalist', {
+                      key: 'options',
+                      id: 'dbd-group-options',
+                      children: groups.map((name) => jsx('option', { key: name, value: name }))
+                    })
+                  ]
                 })
               }),
               (draft.kind || 'postgres') === 'http'
@@ -9772,6 +9785,16 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     setDraft({ ...emptyDraft(), ...connection, password: '' })
   }
 
+  // The group names that already exist, alphabetically, for the drawer's suggestion list.
+  const knownGroups = useMemo(() => {
+    const seen = new Set()
+    for (const connection of connections) {
+      const name = (connection.group || '').trim()
+      if (name) seen.add(name)
+    }
+    return [...seen].sort((a, b) => a.localeCompare(b))
+  }, [connections])
+
   const groupedConnections = useMemo(() => {
     const map = new Map()
     for (const conn of connections) {
@@ -12857,7 +12880,8 @@ jsxs('div', {
             onClose: () => setDraft(null),
             onSaved,
             onDeleted,
-            onImported: onTablePlusImported
+            onImported: onTablePlusImported,
+            groups: knownGroups
           })
         : null
     ]
