@@ -7436,7 +7436,7 @@ function ViewSwitcher({ tab, onTab, kind }) {
   })
 }
 
-export function DbDesk({ onHome, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
+export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
   const [connections, setConnections] = useState([])
   const [loaded, setLoaded] = useState(false)
   // An edit is not an open: when the workspace was entered to edit one connection, it must not also restore
@@ -9763,7 +9763,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const closeAllConnections = () => {
     setOpenIds([])
     persistOpenIds([])
-    if (onHome) onHome()
+    // onCloseAll clears the remembered connection as well; plain onHome only leaves the workspace, which is why
+    // the launcher used to offer "Continue where you left off" for a connection that had just been closed.
+    if (onCloseAll) onCloseAll()
+    else if (onHome) onHome()
   }
 
   const editConnection = (id) => {
@@ -9990,8 +9993,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                 key: 'home',
                 variant: 'ghost',
                 size: 'sm',
-                title: 'All connections',
-                onClick: onHome,
+                title: 'Close all connections',
+                onClick: closeAllConnections,
                 children: jsx(Codicon, { name: 'chevron-left' })
               })
             : null,
