@@ -5088,6 +5088,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   const [revealed, setRevealed] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const revealTimer = useRef(null)
+  const [sshHosts, setSshHosts] = useState([])
+  useEffect(() => {
+    // Read once, when the drawer opens: the file rarely changes under a running app, and an empty list simply
+    // means there is no ~/.ssh/config to offer.
+    rest('/ssh/config')
+      .then((result) => setSshHosts(Array.isArray(result.hosts) ? result.hosts : []))
+      .catch(() => setSshHosts([]))
+  }, [])
   const [mcpStatus, setMcpStatus] = useState(null)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpInspect, setMcpInspect] = useState(null)
@@ -6047,6 +6055,46 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     className: 'text-[11px] font-medium text-(--ui-text-tertiary)',
                     children: 'SSH tunnel (optional)'
                   }),
+                  sshHosts.length
+                    ? jsxs('div', {
+                        className: 'flex flex-col gap-1',
+                        children: [
+                          jsx('div', {
+                            className: 'text-[11px] text-(--ui-text-meta)',
+                            children: 'From ~/.ssh/config'
+                          }),
+                          jsx('select', {
+                            className:
+                              'h-8 w-full min-w-0 rounded-[3px] border border-(--ui-stroke-secondary) bg-background px-2 text-xs',
+                            value: '',
+                            onChange: (event) => {
+                              const picked = sshHosts.find((host) => host.alias === event.target.value)
+                              if (!picked) return
+                              // russh does not read the config, so the alias is resolved here: hostname, port, user,
+                              // and the key the config names, if any.
+                              onDraft({
+                                ...draft,
+                                ssh_host: picked.host,
+                                ssh_port: picked.port || 22,
+                                ssh_user: picked.user || 'root',
+                                ssh_key: picked.identity_file || draft.ssh_key || ''
+                              })
+                              event.target.value = ''
+                            },
+                            children: [
+                              jsx('option', { key: 'none', value: '', children: 'Pick a host…' }),
+                              ...sshHosts.map((host) =>
+                                jsx('option', {
+                                  key: host.alias,
+                                  value: host.alias,
+                                  children: `${host.alias} — ${host.user}@${host.host}:${host.port}`
+                                })
+                              )
+                            ]
+                          })
+                        ]
+                      })
+                    : null,
                   jsxs('div', {
                     className: 'dbd-grid-2',
                     children: [

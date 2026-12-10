@@ -30,6 +30,7 @@ mod oracle;
 mod rest_http;
 mod server_mode;
 mod state;
+mod ssh_config;
 mod store;
 mod tableplus;
 mod timezone;
@@ -403,6 +404,11 @@ async fn backup_import(State(app): State<App>, Json(body): Json<Value>) -> Api<V
     let answer = bundle::import_backup(&mut store, bundle, passphrase, preview)?;
     app.store.reload();
     Ok(Json(answer))
+}
+
+async fn ssh_config_hosts() -> Api<Value> {
+    let hosts = ssh_config::read_config();
+    Ok(Json(json!({ "hosts": hosts })))
 }
 
 async fn connection_databases(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
@@ -2027,6 +2033,7 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/import", post(bundle_import))
         .route("/api/backup/export", post(backup_export))
         .route("/api/backup/import", post(backup_import))
+        .route("/api/ssh/config", get(ssh_config_hosts))
         .route("/api/connections/test", post(connection_test))
         .route("/api/connections/{id}/databases", get(connection_databases))
         .route("/api/connections/{id}/activity", get(connection_activity))
