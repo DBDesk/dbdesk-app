@@ -395,6 +395,24 @@ function Shell() {
     setView('connections')
   }
 
+  // The red traffic light, on macOS, asks us to drop every connection rather than quit — the same thing the tab
+  // menu's "Close all connections" does, so the launcher returns without offering to resume what was just closed.
+  const closeAllRef = React.useRef(closeAll)
+  closeAllRef.current = closeAll
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return undefined
+    let unlisten = null
+    import('@tauri-apps/api/event')
+      .then(({ listen }) => listen('dbdesk-close-all', () => closeAllRef.current()))
+      .then((fn) => {
+        unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [])
+
   const open = (id) => {
     try {
       localStorage.setItem(ACTIVE_KEY, id)
