@@ -383,6 +383,19 @@ function Shell() {
     }
   }, [view, generation, editId, startNew])
 
+  const closeAll = () => {
+    // Closing every connection means the next visit is a fresh one: forget which connection was open last, or the
+    // launcher greets you with "Continue where you left off" for something you just closed.
+    try {
+      localStorage.removeItem(ACTIVE_KEY)
+    } catch {
+      /* private mode */
+    }
+    setLastActiveId('')
+    setActive(null)
+    setView('connections')
+  }
+
   const open = (id) => {
     try {
       localStorage.setItem(ACTIVE_KEY, id)
@@ -480,6 +493,7 @@ function Shell() {
           initialDraft={setupDraft}
           onSettings={() => setSettingsOpen(true)}
           onHome={() => setView('connections')}
+          onCloseAll={closeAll}
         />
       </div>
       <StatusBar connection={active} />

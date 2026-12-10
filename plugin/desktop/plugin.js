@@ -45,7 +45,8 @@ function dbdTarget(connection) {
   if (DBD_FILE_KINDS.indexOf(kind) !== -1) return dbdText(connection.dbname)
   if (kind === 'mcp') {
     const server = dbdText(connection.mcp_server) || dbdText(connection.mcp_url)
-    return server ? `MCP \u00b7 ${server}` : 'MCP'
+    // just the server: the caller already prints the kind, and prefixing it here read "MCP \u00b7 MCP \u00b7 https://..."
+    return server || 'MCP'
   }
   if (DBD_URL_KINDS.indexOf(kind) !== -1) {
     const url = dbdText(connection.http_url) || dbdText(connection.host)
@@ -5131,7 +5132,7 @@ export function ConnectionSheet({ connectionId = '', startNew = false, onClose, 
   })
 }
 
-function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
+function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported, groups = [], hosts = [] }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
@@ -5537,11 +5538,24 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
               }),
               jsx(Field, {
                 label: 'Group',
-                hint: 'Optional — groups connections in the sidebar.',
-                children: jsx(Input, {
-                  value: draft.group || '',
-                  placeholder: 'e.g. staging / production',
-                  onChange: set('group')
+                hint: 'Optional — groups connections in the sidebar. Pick one that exists, or type a new name.',
+                children: jsxs('div', {
+                  children: [
+                    jsx(Input, {
+                      key: 'input',
+                      value: draft.group || '',
+                      placeholder: 'e.g. staging / production',
+                      list: 'dbd-group-options',
+                      onChange: set('group')
+                    }),
+                    // A datalist is the honest control here: the browser offers the groups that already exist and
+                    // still lets the field hold anything typed into it, which is how a group gets created.
+                    jsxs('datalist', {
+                      key: 'options',
+                      id: 'dbd-group-options',
+                      children: groups.map((name) => jsx('option', { key: name, value: name }))
+                    })
+                  ]
                 })
               }),
               (draft.kind || 'postgres') === 'http'
@@ -5857,7 +5871,23 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         (draft.kind || 'postgres') === 'clickhouse'
                           ? 'Hostname or https:// URL. For Cloudflare use port 443 and SSL require.'
                           : undefined,
-                      children: jsx(Input, { value: draft.host || '', onChange: set('host') })
+                      children: jsxs('div', {
+                        children: [
+                          jsx(Input, {
+                            key: 'input',
+                            value: draft.host || '',
+                            list: 'dbd-host-options',
+                            onChange: set('host')
+                          }),
+                          // localhost, loopback, and the hosts already in use. Free text stays free: a remote host
+                          // is typed, not chosen from a list that cannot know it.
+                          jsxs('datalist', {
+                            key: 'options',
+                            id: 'dbd-host-options',
+                            children: hosts.map((name) => jsx('option', { key: name, value: name }))
+                          })
+                        ]
+                      })
                     }),
               jsxs('div', {
                 className:
@@ -7604,7 +7634,7 @@ function ViewSwitcher({ tab, onTab, kind }) {
   })
 }
 
-export function DbDesk({ onHome, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
+export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
   const [connections, setConnections] = useState([])
   const [loaded, setLoaded] = useState(false)
   // An edit is not an open: when the workspace was entered to edit one connection, it must not also restore
@@ -9931,7 +9961,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const closeAllConnections = () => {
     setOpenIds([])
     persistOpenIds([])
-    if (onHome) onHome()
+    // onCloseAll clears the remembered connection as well; plain onHome only leaves the workspace, which is why
+    // the launcher used to offer "Continue where you left off" for a connection that had just been closed.
+    if (onCloseAll) onCloseAll()
+    else if (onHome) onHome()
   }
 
   const editConnection = (id) => {
@@ -9940,6 +9973,26 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     // the drawer only: no setActiveId, no tree fetch, no connection made
     setDraft({ ...emptyDraft(), ...connection, password: '' })
   }
+
+  // The group names that already exist, alphabetically, for the drawer's suggestion list.
+  const knownGroups = useMemo(() => {
+    const seen = new Set()
+    for (const connection of connections) {
+      const name = (connection.group || '').trim()
+      if (name) seen.add(name)
+    }
+    return [...seen].sort((a, b) => a.localeCompare(b))
+  }, [connections])
+
+  // Hosts worth suggesting: the two loopbacks, the Docker bridge, and whatever is already in the list.
+  const knownHosts = useMemo(() => {
+    const seen = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+    for (const connection of connections) {
+      const name = (connection.host || '').trim()
+      if (name && !/^https?:\/\//i.test(name)) seen.add(name)
+    }
+    return [...seen]
+  }, [connections])
 
   const groupedConnections = useMemo(() => {
     const map = new Map()
@@ -10158,8 +10211,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                 key: 'home',
                 variant: 'ghost',
                 size: 'sm',
-                title: 'All connections',
-                onClick: onHome,
+                title: 'Close all connections',
+                onClick: closeAllConnections,
                 children: jsx(Codicon, { name: 'chevron-left' })
               })
             : null,
@@ -13026,7 +13079,9 @@ jsxs('div', {
             onClose: () => setDraft(null),
             onSaved,
             onDeleted,
-            onImported: onTablePlusImported
+            onImported: onTablePlusImported,
+            groups: knownGroups,
+            hosts: knownHosts
           })
         : null
     ]
