@@ -5088,6 +5088,8 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   const [revealed, setRevealed] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const revealTimer = useRef(null)
+  const [detect, setDetect] = useState(null)
+  const [detectBusy, setDetectBusy] = useState(false)
   const [sshHosts, setSshHosts] = useState([])
   useEffect(() => {
     // Read once, when the drawer opens: the file rarely changes under a running app, and an empty list simply
@@ -5826,19 +5828,87 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         : (draft.kind || 'postgres') === 'mcp'
                           ? 'Display name only. The chosen tool determines the real database; if the tool needs a database argument, add it to Extra arguments.'
                           : undefined,
-                    children: jsx(Input, {
-                      value: draft.dbname || '',
-                      placeholder:
-                        (draft.kind || 'postgres') === 'sqlite'
-                          ? '/root/data/app.db'
-                          : (draft.kind || 'postgres') === 'mongodb'
-                            ? 'mydb'
-                            : (draft.kind || 'postgres') === 'redis'
-                              ? '0'
-                              : undefined,
-                      onChange: set('dbname')
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx(Input, {
+                          key: 'input',
+                          value: draft.dbname || '',
+                          placeholder:
+                            (draft.kind || 'postgres') === 'sqlite'
+                              ? '/root/data/app.db'
+                              : (draft.kind || 'postgres') === 'mongodb'
+                                ? 'mydb'
+                                : (draft.kind || 'postgres') === 'redis'
+                                  ? '0'
+                                  : undefined,
+                          onChange: set('dbname')
+                        }),
+                        // The server already knows its own databases; asking it beats guessing a name. Disabled for
+                        // the file engines and for anything that has no list to give.
+                        ['sqlite', 'duckdb', 'mcp', 'http', 'redis', 'mongodb'].includes(draft.kind || 'postgres')
+                          ? null
+                          : jsx(Button, {
+                              key: 'detect',
+                              variant: 'outline',
+                              size: 'sm',
+                              title: 'Ask the server which databases exist',
+                              disabled: detectBusy,
+                              onClick: async () => {
+                                setDetectBusy(true)
+                                setDetect(null)
+                                try {
+                                  const result = await rest('/connections/databases', {
+                                    method: 'POST',
+                                    body: { ...draft, dbname: '' }
+                                  })
+                                  const names = Array.isArray(result.databases) ? result.databases : []
+                                  setDetect(
+                                    names.length
+                                      ? names
+                                      : ['(the server returned no databases — check the user’s permissions)']
+                                  )
+                                } catch (problem) {
+                                  setDetect([String(problem.message || problem)])
+                                } finally {
+                                  setDetectBusy(false)
+                                }
+                              },
+                              children: detectBusy ? '…' : 'List'
+                            })
+                      ]
                     })
                   }),
+                  detect
+                    ? jsxs('div', {
+                        key: 'detected',
+                        className: 'col-span-full flex flex-wrap items-center gap-1',
+                        children: [
+                          jsx('span', {
+                            key: 'label',
+                            className: 'text-[11px] text-(--ui-text-meta)',
+                            children: 'Databases:'
+                          }),
+                          ...detect.map((name) =>
+                            jsx(
+                              'button',
+                              {
+                                key: name,
+                                type: 'button',
+                                className:
+                                  'rounded-[3px] border border-(--ui-stroke-secondary) px-1.5 py-0.5 text-[11px] hover:bg-accent',
+                                onClick: () => {
+                                  set('dbname')(name)
+                                  setDetect(null)
+                                },
+                                children: name
+                              },
+                              name
+                            )
+                          )
+                        ]
+                      })
+                    : null,
                   ['sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                     ? null
                     : jsx(Field, {
