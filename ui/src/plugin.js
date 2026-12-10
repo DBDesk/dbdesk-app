@@ -5080,6 +5080,57 @@ function straightenPunctuation(value) {
     .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
 }
 
+/**
+ * The connection form, mounted from the connections list rather than from inside a workspace.
+ *
+ * Same component the workspace uses; what changes is where it is mounted. The list stays behind it, so editing a
+ * connection no longer swaps the page out from under the person doing the editing.
+ */
+export function ConnectionSheet({ connectionId = '', startNew = false, onClose, onSaved }) {
+  const [draft, setDraft] = useState(startNew ? emptyDraft() : null)
+  const [groups, setGroups] = useState([])
+  const [hosts, setHosts] = useState([])
+
+  useEffect(() => {
+    let alive = true
+    rest('/connections')
+      .then((result) => {
+        if (!alive) return
+        const seenGroups = new Set()
+        const seenHosts = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+        for (const connection of result.connections || []) {
+          const group = (connection.group || '').trim()
+          if (group) seenGroups.add(group)
+          const host = (connection.host || '').trim()
+          if (host && !/^https?:\/\//i.test(host)) seenHosts.add(host)
+        }
+        setGroups([...seenGroups].sort((a, b) => a.localeCompare(b)))
+        setHosts([...seenHosts])
+        // There is no single-connection GET to read: the list is the source, and the entry it holds is the draft.
+        if (connectionId) {
+          const found = (result.connections || []).find((item) => item.id === connectionId)
+          if (found) setDraft(found)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [connectionId])
+
+  if (!draft) return null
+  return jsx(ConnectionDrawer, {
+    draft,
+    onDraft: setDraft,
+    onClose,
+    onSaved,
+    onDeleted: onClose,
+    onImported: onSaved,
+    groups,
+    hosts
+  })
+}
+
 function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
