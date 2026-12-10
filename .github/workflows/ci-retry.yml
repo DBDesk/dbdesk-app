@@ -1,0 +1,58 @@
+name: ci-retry
+
+# A GitHub-hosted macOS arm64 runner is sometimes never assigned: the job sits for fifteen minutes
+# and is then cancelled with zero steps, while the six other legs finish green. That single
+# cancellation marks the whole `build` run failed, and `release` then dies of
+# "Timed out waiting for a build of <sha>" — a release lost to a queue, not to code.
+#
+# GitHub's own "Re-run failed jobs" fixes it, and did: the second attempt got a runner and finished
+# in twenty minutes. This does that automatically, once, and only when something was actually
+# cancelled — a real compile error is left alone rather than retried twice for nothing.
+on:
+  workflow_run:
+    workflows: ["build"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  retry:
+    # attempt 1 failed; allow one automatic re-run, never a loop
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run the build if a runner never showed up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          # A superseded push is cancelled by the concurrency rule above on purpose: retrying it would
+          # fight that rule and burn runners on a commit nobody is waiting for. Only the newest build of
+          # this branch is eligible.
+          latest=$(gh api "/repos/$REPO/actions/workflows/build.yml/runs?per_page=50" \
+            | jq -r --arg b "$BRANCH" '[.workflow_runs[] | select(.head_branch == $b) | .id] | max')
+          if [ "${latest:-0}" != "$RUN" ]; then
+            echo "run $RUN was superseded by run ${latest:-none}; not retrying"
+            exit 0
+          fi
+
+          jobs=$(gh api --paginate "/repos/$REPO/actions/runs/$RUN/jobs")
+          total=$(jq '[.jobs[]] | length' <<<"$jobs")
+          cancelled=$(jq '[.jobs[] | select(.conclusion == "cancelled")] | length' <<<"$jobs")
+          failed=$(jq '[.jobs[] | select(.conclusion == "failure")] | length' <<<"$jobs")
+          echo "run $RUN (attempt $ATTEMPT): $total jobs, $cancelled cancelled, $failed failed"
+          if [ "$cancelled" -eq 0 ]; then
+            echo "nothing was cancelled — this is a real failure; leaving it for a human"
+            exit 0
+          fi
+          gh run rerun "$RUN" --repo "$REPO" --failed
+          echo "re-ran the cancelled jobs of run $RUN"
