@@ -18,6 +18,12 @@
   --ui-text-primary: #0f172a;
   --ui-text-secondary: #334155;
   --ui-text-tertiary: #64748b;
+  /* Metadata that has to be *read* — an endpoint, a host, a section header — rather than merely sensed.
+     Tertiary (#64748b) measures 4.76:1 on paper but lands near 3.9:1 once 11px monospace antialiasing takes its
+     cut; this token is 6.24:1 on white and 5.96:1 on the secondary surface. */
+  --ui-text-meta: #556270;
+  /* The PROD pill is a warning, not decoration: destructive red on its own tint measures 4.16:1, which fails. */
+  --ui-prod-text: #b91c1c;
 }
 
 .dark {
@@ -36,6 +42,8 @@
   --ui-text-primary: #e8ecf3;
   --ui-text-secondary: #c2cad8;
   --ui-text-tertiary: #94a3b8;
+  --ui-text-meta: #a9b4c4;
+  --ui-prod-text: #fca5a5;
 }
 
 @theme inline {

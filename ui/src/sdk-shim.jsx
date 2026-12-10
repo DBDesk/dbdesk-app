@@ -60,7 +60,7 @@ const BADGE_VARIANTS = {
   muted:
     'border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) text-(--ui-text-secondary)',
   outline: 'border-(--ui-stroke-secondary) text-(--ui-text-secondary)',
-  destructive: 'border-destructive/30 bg-destructive/10 text-destructive',
+  destructive: 'border-destructive/30 bg-destructive/10 text-(--ui-prod-text)',
   warn: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
 }
 
