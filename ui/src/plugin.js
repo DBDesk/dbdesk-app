@@ -5080,7 +5080,7 @@ function straightenPunctuation(value) {
     .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
 }
 
-function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported, groups = [] }) {
+function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported, groups = [], hosts = [] }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
@@ -5809,7 +5809,23 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         (draft.kind || 'postgres') === 'clickhouse'
                           ? 'Hostname or https:// URL. For Cloudflare use port 443 and SSL require.'
                           : undefined,
-                      children: jsx(Input, { value: draft.host || '', onChange: set('host') })
+                      children: jsxs('div', {
+                        children: [
+                          jsx(Input, {
+                            key: 'input',
+                            value: draft.host || '',
+                            list: 'dbd-host-options',
+                            onChange: set('host')
+                          }),
+                          // localhost, loopback, and the hosts already in use. Free text stays free: a remote host
+                          // is typed, not chosen from a list that cannot know it.
+                          jsxs('datalist', {
+                            key: 'options',
+                            id: 'dbd-host-options',
+                            children: hosts.map((name) => jsx('option', { key: name, value: name }))
+                          })
+                        ]
+                      })
                     }),
               jsxs('div', {
                 className:
@@ -9795,6 +9811,16 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     return [...seen].sort((a, b) => a.localeCompare(b))
   }, [connections])
 
+  // Hosts worth suggesting: the two loopbacks, the Docker bridge, and whatever is already in the list.
+  const knownHosts = useMemo(() => {
+    const seen = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+    for (const connection of connections) {
+      const name = (connection.host || '').trim()
+      if (name && !/^https?:\/\//i.test(name)) seen.add(name)
+    }
+    return [...seen]
+  }, [connections])
+
   const groupedConnections = useMemo(() => {
     const map = new Map()
     for (const conn of connections) {
@@ -12881,7 +12907,8 @@ jsxs('div', {
             onSaved,
             onDeleted,
             onImported: onTablePlusImported,
-            groups: knownGroups
+            groups: knownGroups,
+            hosts: knownHosts
           })
         : null
     ]
