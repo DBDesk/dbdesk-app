@@ -8723,6 +8723,12 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
   const activeTabIdRef = useRef(null)
   activeTabIdRef.current = activeTabId
   const closeGuard = useRef(false)
+  const tabsRef = useRef([])
+  tabsRef.current = tabs
+  // Moving between tabs from the keyboard, the way every other tabbed thing does it. `Cmd+Shift+[` / `]` is the macOS
+  // convention (they arrive as `{` and `}` when shift is held on a US layout), `Ctrl+Tab` is the Windows and Linux
+  // one, and `Cmd+1…9` jumps straight to a tab with 9 meaning the last. Movement wraps: with three tabs open,
+  // pressing forward at the end is expected to come round rather than dead-end.
   useEffect(() => {
     const close = () => {
       if (closeGuard.current || !activeTabIdRef.current) return
@@ -8732,11 +8738,45 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
       }, 100)
       closeTabRef.current(activeTabIdRef.current)
     }
+    const step = (delta) => {
+      const list = tabsRef.current
+      if (list.length < 2 || !activeTabIdRef.current) return false
+      const index = list.findIndex((tab) => tab.id === activeTabIdRef.current)
+      if (index === -1) return false
+      const next = (index + delta + list.length) % list.length
+      setActiveTabId(list[next].id)
+      return true
+    }
     const onKey = (event) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
-      if (event.key.toLowerCase() !== 'w' || !activeTabIdRef.current) return
-      event.preventDefault()
-      close()
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+
+      if (event.key === 'Tab') {
+        if (step(event.shiftKey ? -1 : 1)) event.preventDefault()
+        return
+      }
+
+      if (!event.shiftKey && event.key.toLowerCase() === 'w' && activeTabIdRef.current) {
+        event.preventDefault()
+        close()
+        return
+      }
+
+      const back = event.key === '[' || event.key === '{'
+      const forward = event.key === ']' || event.key === '}'
+      if (event.shiftKey && (back || forward)) {
+        if (step(back ? -1 : 1)) event.preventDefault()
+        return
+      }
+
+      if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
+        const list = tabsRef.current
+        if (!list.length) return
+        const index = event.key === '9' ? list.length - 1 : Number(event.key) - 1
+        if (index >= 0 && index < list.length && list[index].id !== activeTabIdRef.current) {
+          event.preventDefault()
+          setActiveTabId(list[index].id)
+        }
+      }
     }
     window.addEventListener('dbdesk-close-tab', close)
     window.addEventListener('keydown', onKey)
@@ -8745,6 +8785,15 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
       window.removeEventListener('keydown', onKey)
     }
   }, [])
+
+  // The shell needs to know whether anything is open, so the red traffic light can mean "close all connections"
+  // instead of "quit" — see the CloseRequested handler in src-tauri/src/main.rs.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return
+    import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke('dbdesk_set_open_connections', { count: openIds.length }))
+      .catch(() => {})
+  }, [openIds])
 
   const followFk = (fk, value) => {
     openTab(fk.schema, fk.table, {
