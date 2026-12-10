@@ -45,7 +45,8 @@ function dbdTarget(connection) {
   if (DBD_FILE_KINDS.indexOf(kind) !== -1) return dbdText(connection.dbname)
   if (kind === 'mcp') {
     const server = dbdText(connection.mcp_server) || dbdText(connection.mcp_url)
-    return server ? `MCP \u00b7 ${server}` : 'MCP'
+    // just the server: the caller already prints the kind, and prefixing it here read "MCP \u00b7 MCP \u00b7 https://..."
+    return server || 'MCP'
   }
   if (DBD_URL_KINDS.indexOf(kind) !== -1) {
     const url = dbdText(connection.http_url) || dbdText(connection.host)
