@@ -564,7 +564,73 @@ fn status_bar(t: &tok::Theme, s: &State) -> El {
         .child(text("DB Desk 0.15.4 · Rune").font(type_::LABEL).color(t.text_secondary))
 }
 
+/// Measure the one part both apps pay for: the round trip to the sidecar, and the work of turning its JSON into the
+/// cells a row needs. Run it with a sidecar up:
+///
+/// ```sh
+/// DBDESK_PORT=8946 cargo run -- --bench-pages 40
+/// ```
+fn bench_pages(passes: usize) -> ! {
+    let port: u16 = std::env::var("DBDESK_PORT").ok().and_then(|value| value.parse().ok()).unwrap_or(8946);
+    let client = Client::new(port);
+    let connection = match client.connections().and_then(|list| list.into_iter().next().ok_or("no connections".to_string())) {
+        Ok(connection) => connection,
+        Err(error) => {
+            eprintln!("bench: {error}");
+            std::process::exit(1);
+        }
+    };
+    let table = match client
+        .tree(&connection.id, &database_of(&connection))
+        .and_then(|tables| tables.into_iter().next().ok_or("no tables".to_string()))
+    {
+        Ok(table) => table,
+        Err(error) => {
+            eprintln!("bench: {error}");
+            std::process::exit(1);
+        }
+    };
+    let request = request_for(&connection, &database_of(&connection), &table);
+    let mut samples: Vec<f64> = Vec::with_capacity(passes);
+    let mut cells = 0usize;
+    for _ in 0..passes {
+        let started = std::time::Instant::now();
+        match client.rows(&request) {
+            Ok(page) => {
+                // the work the grid does per row, so the number includes it
+                for row in &page.rows {
+                    for value in row {
+                        cells += cell_text(value).len();
+                    }
+                }
+                samples.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            Err(error) => {
+                eprintln!("bench: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let at = |q: f64| samples[((samples.len() as f64 - 1.0) * q).round() as usize];
+    println!(
+        "bench: {} pages of table {} — p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms, {} cells touched",
+        samples.len(),
+        table.name,
+        at(0.5),
+        at(0.95),
+        samples[samples.len() - 1],
+        cells
+    );
+    std::process::exit(0);
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(index) = args.iter().position(|arg| arg == "--bench-pages") {
+        let passes = args.get(index + 1).and_then(|value| value.parse().ok()).unwrap_or(20);
+        bench_pages(passes);
+    }
     rune::run(AppSpec::<State> {
         min_size: Some((900.0, 560.0)),
         setup: Some(setup),
