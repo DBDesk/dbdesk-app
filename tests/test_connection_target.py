@@ -27,7 +27,7 @@ CASES = [
     ("a libsql endpoint is its url with the port", "libsql", {"host": "http://127.0.0.1", "port": 58888}, "http://127.0.0.1:58888"),
     ("a libsql url that already has a port keeps one port", "libsql", {"host": "https://db.example.com:8080", "port": 8080}, "https://db.example.com:8080"),
     ("an http gateway is its url", "http", {"http_url": "https://api.example.com/query"}, "https://api.example.com/query"),
-    ("an mcp server names the server", "mcp", {"mcp_url": "https://mcp.example.com/mcp"}, "MCP · https://mcp.example.com/mcp"),
+    ("an mcp server names the server, without repeating its kind", "mcp", {"mcp_url": "https://mcp.example.com/mcp"}, "https://mcp.example.com/mcp"),
     ("a postgres server is host:port/db", "postgres", {"host": "127.0.0.1", "port": 5432, "dbname": "demo"}, "127.0.0.1:5432/demo"),
     ("a server with no database drops the slash", "mssql", {"host": "10.0.0.4", "port": 1433, "dbname": ""}, "10.0.0.4:1433"),
     ("a server with no host does not print a colon", "postgres", {"host": "", "port": 0, "dbname": "demo"}, "demo"),
