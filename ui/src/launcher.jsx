@@ -70,23 +70,32 @@ function ConnectionRow({ connection, onOpen, onExport, onMenu }) {
           <Codicon name={kind.icon} className={cn('text-base', kind.tone)} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-[13px] font-medium">{connection.name}</span>
-            {connection.production ? (
-              <Badge variant="destructive" size="xs">
-                PROD
-              </Badge>
-            ) : null}
-            {connection.readonly ? (
-              <Badge variant="outline" size="xs">
-                read-only
-              </Badge>
-            ) : null}
-          </span>
-          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-(--ui-text-tertiary)">
+          {/* The name is how a person picks a connection; truncating it to "Settle…" hides the only thing that
+              decides the click. It gets the full width and wraps, and the endpoint below takes the ellipsis.
+              The badges sit on their own line so a long name never pushes them around. */}
+          <span className="min-w-0 text-[13px] leading-snug font-medium break-words">{connection.name}</span>
+          {connection.production || connection.readonly ? (
+            <span className="mt-0.5 flex flex-wrap items-center gap-1">
+              {connection.production ? (
+                <Badge variant="destructive" size="xs">
+                  PROD
+                </Badge>
+              ) : null}
+              {connection.readonly ? (
+                <Badge variant="outline" size="xs">
+                  read-only
+                </Badge>
+              ) : null}
+            </span>
+          ) : null}
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-(--ui-text-meta)">
             <span className="shrink-0">{kind.label}</span>
-            <span className="shrink-0 opacity-50">·</span>
-            <span className="truncate font-mono">{targetOf(connection)}</span>
+            <span className="shrink-0">·</span>
+            {/* the host keeps the monospace, because digits line up; the size and colour above are what make it
+                readable. The full target stays available on hover for the truncated case. */}
+            <span className="truncate font-mono" title={targetOf(connection)}>
+              {targetOf(connection)}
+            </span>
           </span>
         </span>
         <Codicon
@@ -454,12 +463,12 @@ export default function Launcher({
               <Codicon name={resumeKind.icon} className={cn('text-base', resumeKind.tone)} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="text-[10px] font-medium tracking-wide text-(--ui-text-tertiary) uppercase">
+              <span className="text-[10px] font-medium tracking-wide text-(--ui-text-meta) uppercase">
                 Continue where you left off
               </span>
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="truncate text-[13px] font-medium">{resume.name}</span>
-                <span className="shrink-0 text-[10.5px] text-(--ui-text-tertiary)">
+                <span className="shrink-0 text-[10.5px] text-(--ui-text-meta)">
                   {resumeKind.label}
                 </span>
                 {resume.production ? (
@@ -493,12 +502,12 @@ export default function Launcher({
                   <div className="truncate text-[12px] font-medium">
                     Agent drafted “{draft.draft.name}”
                   </div>
-                  <div className="truncate text-[10.5px] text-(--ui-text-tertiary)">
+                  <div className="truncate text-[10.5px] text-(--ui-text-meta)">
                     {draft.draft.kind} · {draft.draft.dbname}
                     {draft.draft.host ? ` · ${draft.draft.host}` : ''} · password needed
                   </div>
                   {draft.note ? (
-                    <div className="truncate text-[10px] text-(--ui-text-tertiary)">
+                    <div className="truncate text-[10px] text-(--ui-text-meta)">
                       {draft.note}
                     </div>
                   ) : null}
@@ -541,7 +550,7 @@ export default function Launcher({
               'text-xs outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60'
             )}
           />
-          <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[10px] text-(--ui-text-tertiary)">
+          <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[10px] text-(--ui-text-meta)">
             ⏎ open
           </span>
         </div>
@@ -585,7 +594,7 @@ export default function Launcher({
               groups.length === 1 ? (
                 [<div
                   key={`h:${group}`}
-                  className="dbd-conn-grid-heading px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-tertiary) uppercase"
+                  className="dbd-conn-grid-heading px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-meta) uppercase"
                 >
                   {group === 'Ungrouped' ? 'Connections' : group}
                 </div>].concat(
@@ -601,7 +610,7 @@ export default function Launcher({
                 )
               ) : (
                 <div key={group} className="dbd-conn-group">
-                  <div className="px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-tertiary) uppercase">
+                  <div className="px-3 pb-1 text-[10px] font-semibold tracking-wide text-(--ui-text-meta) uppercase">
                     {group === 'Ungrouped' ? 'Connections' : group}
                   </div>
                   {items.map((connection) => (
@@ -625,7 +634,7 @@ export default function Launcher({
             <span className="text-[12px] font-medium">
               Update available — v{update.version}
             </span>
-            <span className="text-[10.5px] text-(--ui-text-tertiary)">
+            <span className="text-[10.5px] text-(--ui-text-meta)">
               {updateState || 'Download and restart to apply.'}
             </span>
             <span className="flex-1" />
@@ -635,7 +644,7 @@ export default function Launcher({
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-2 pt-1 text-[10.5px] text-(--ui-text-tertiary)">
+        <div className="flex flex-wrap items-center gap-2 pt-1 text-[10.5px] text-(--ui-text-meta)">
           <span>Credentials are encrypted on this Mac. Connections never leave the machine.</span>
 
         </div>

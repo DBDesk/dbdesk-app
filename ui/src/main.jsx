@@ -7,7 +7,7 @@ import '@vscode/codicons/dist/codicon.css'
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import plugin, { DbDesk } from './plugin.js'
+import plugin, { ConnectionSheet, DbDesk } from './plugin.js'
 import Launcher from './launcher.jsx'
 import SettingsDialog from './settings-dialog.jsx'
 import { isMacOS, sendNativeNotification } from './notify.js'
@@ -347,6 +347,7 @@ function Shell() {
   const [generation, setGeneration] = useState(0)
   const [active, setActive] = useState(null)
   const [editId, setEditId] = useState('')
+  const [sheet, setSheet] = useState(null)
   const [setupDraft, setSetupDraft] = useState(null)
   const [lastActiveId, setLastActiveId] = useState(() => {
     try {
@@ -382,6 +383,19 @@ function Shell() {
     }
   }, [view, generation, editId, startNew])
 
+  const closeAll = () => {
+    // Closing every connection means the next visit is a fresh one: forget which connection was open last, or the
+    // launcher greets you with "Continue where you left off" for something you just closed.
+    try {
+      localStorage.removeItem(ACTIVE_KEY)
+    } catch {
+      /* private mode */
+    }
+    setLastActiveId('')
+    setActive(null)
+    setView('connections')
+  }
+
   const open = (id) => {
     try {
       localStorage.setItem(ACTIVE_KEY, id)
@@ -395,18 +409,13 @@ function Shell() {
     setView('app')
   }
 
+  // Editing happens over the list, not instead of it: the page the person was reading stays where it was.
   const create = () => {
-    setStartNew(true)
-    setEditId('')
-    setGeneration((value) => value + 1)
-    setView('app')
+    setSheet({ startNew: true })
   }
 
   const edit = (id) => {
-    setStartNew(false)
-    setEditId(id)
-    setGeneration((value) => value + 1)
-    setView('app')
+    setSheet({ id })
   }
 
   useEffect(() => {
@@ -454,6 +463,17 @@ function Shell() {
           onReviewDraft={(entry) => setup({ ...entry.draft, _draftId: entry.id })}
           resumeId={lastActiveId}
         />
+        {sheet ? (
+          <ConnectionSheet
+            connectionId={sheet.id || ''}
+            startNew={Boolean(sheet.startNew)}
+            onClose={() => setSheet(null)}
+            onSaved={() => {
+              setSheet(null)
+              window.dispatchEvent(new CustomEvent('dbdesk:reload'))
+            }}
+          />
+        ) : null}
         <SettingsDialog
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
@@ -473,6 +493,7 @@ function Shell() {
           initialDraft={setupDraft}
           onSettings={() => setSettingsOpen(true)}
           onHome={() => setView('connections')}
+          onCloseAll={closeAll}
         />
       </div>
       <StatusBar connection={active} />
