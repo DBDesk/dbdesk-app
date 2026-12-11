@@ -122,6 +122,73 @@ export async function installUpdate(update, onProgress) {
   return true
 }
 
+/* ------------------------------------------------------------------------- */
+/* one download, one truth                                                    */
+/* ------------------------------------------------------------------------- */
+
+// Three surfaces ask about updates: the pill, the connection list, and settings. Each used to run its own
+// `check()` and its own `downloadAndInstall()`, which meant the same release could be fetched twice at once and
+// reported as two different percentages. These two helpers make the work shared: the first caller starts it, the
+// rest wait on the same promise and read the same progress.
+
+let pendingCheck = null
+let inFlight = null
+let snapshot = { phase: 'idle', version: '', percent: null, error: '' }
+const listeners = new Set()
+
+/** The current shared update state: `{ phase, version, percent, error }`. */
+export function updateSnapshot() {
+  return snapshot
+}
+
+/** Subscribe to the shared state. Returns an unsubscribe function. */
+export function subscribeUpdate(listener) {
+  listeners.add(listener)
+  listener(snapshot)
+  return () => listeners.delete(listener)
+}
+
+function publish(patch) {
+  snapshot = { ...snapshot, ...patch }
+  for (const listener of listeners) {
+    try {
+      listener(snapshot)
+    } catch {
+      /* a broken listener must not stop the others */
+    }
+  }
+}
+
+/** Check once and share the answer. A rejected check is forgotten so the next caller can retry. */
+export function checkOnce({ force = false } = {}) {
+  if (!force && pendingCheck) return pendingCheck
+  pendingCheck = checkForUpdate({ force })
+  pendingCheck.catch(() => {
+    pendingCheck = null
+  })
+  return pendingCheck
+}
+
+/** Download and install once. Concurrent callers join the same download instead of starting a second one. */
+export function downloadOnce(update) {
+  if (!update) return Promise.resolve(false)
+  if (inFlight) return inFlight
+  publish({ phase: 'downloading', version: update.version, percent: null, error: '' })
+  inFlight = installUpdate(update, (value) => publish({ percent: value }))
+    .then(() => {
+      publish({ phase: 'ready', percent: null })
+      return true
+    })
+    .catch((error) => {
+      publish({ phase: 'failed', error: String(error?.message || error) })
+      throw error
+    })
+    .finally(() => {
+      inFlight = null
+    })
+  return inFlight
+}
+
 /** Release an update the user did not install. Harmless if it is already closed. */
 export async function discardUpdate(update) {
   try {

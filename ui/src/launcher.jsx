@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Codicon, cn, host, rest } from './sdk-shim.jsx'
 import { chord } from './platform.js'
 import { connectionTarget } from './connection-target.js'
-import { relaunchApp } from './updates.js'
+import { checkOnce, downloadOnce, relaunchApp, subscribeUpdate } from './updates.js'
 import { ExportDialog, ImportDialog } from './bundle-dialogs.jsx'
 import SetupDialog from './setup-dialog.jsx'
 
@@ -259,8 +259,8 @@ export default function Launcher({
     setChecking(true)
     setUpdateState('')
     try {
-      const { check } = await import('@tauri-apps/plugin-updater')
-      const found = await check()
+      // shared with the pill and settings: one check, one handle, whichever surface asked first
+      const found = await checkOnce()
       // whatever the previous check left behind is a Rust-side handle nobody will install
       setUpdate((previous) => {
         if (previous && previous !== found) void previous.close?.().catch(() => {})
@@ -284,18 +284,17 @@ export default function Launcher({
     setUpdateState('Downloading…')
     let installed = false
     try {
-      let total = 0
-      let done = 0
-      await update.downloadAndInstall((event) => {
-        if (event.event === 'Started') {
-          total = event.data.contentLength || 0
-        } else if (event.event === 'Progress') {
-          done += event.data.chunkLength
-          setUpdateState(total ? `${Math.round((done / total) * 100)}%` : 'Downloading…')
-        } else if (event.event === 'Finished') {
-          setUpdateState('Installing…')
-        }
+      // Joins the download the pill may already be running instead of fetching the same release a second time,
+      // which is how this bar and the corner pill came to show two different percentages.
+      const unsubscribe = subscribeUpdate((state) => {
+        if (state.percent != null) setUpdateState(`${state.percent}%`)
+        if (state.phase === 'ready') setUpdateState('Installing…')
       })
+      try {
+        await downloadOnce(update)
+      } finally {
+        unsubscribe()
+      }
       installed = true
       setUpdateState('Restarting…')
       // the module was loaded at launch, so this resolves from memory even though the bundle on disk just changed
