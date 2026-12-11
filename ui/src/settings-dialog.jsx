@@ -6,7 +6,7 @@ import { isMacOS, sendNativeNotification } from './notify.js'
 import { chord } from './platform.js'
 import { useDialogFocus } from './dialog-focus.js'
 import { HOMEPAGE_URL, REPO_URL, openExternal } from './open-link.js'
-import { autoUpdateEnabled, setAutoUpdateEnabled } from './updates.js'
+import { autoUpdateEnabled, checkOnce, downloadOnce, setAutoUpdateEnabled, subscribeUpdate } from './updates.js'
 import { uiGet, uiSet } from './plugin.js'
 
 const SETTINGS_PAGES = [
@@ -318,8 +318,7 @@ export default function SettingsDialog({ open, onClose, version }) {
     setChecking(true)
     setUpdateState('')
     try {
-      const { check } = await import('@tauri-apps/plugin-updater')
-      const found = await check()
+      const found = await checkOnce()
       setUpdate(found || null)
       setUpdateState(found ? `v${found.version} available` : 'Up to date')
     } catch (error) {
@@ -333,18 +332,16 @@ export default function SettingsDialog({ open, onClose, version }) {
     if (!update) return
     setUpdateState('Downloading…')
     try {
-      let total = 0
-      let done = 0
-      await update.downloadAndInstall((event) => {
-        if (event.event === 'Started') {
-          total = event.data.contentLength || 0
-        } else if (event.event === 'Progress') {
-          done += event.data.chunkLength
-          setUpdateState(total ? `${Math.round((done / total) * 100)}%` : 'Downloading…')
-        } else if (event.event === 'Finished') {
-          setUpdateState('Installing…')
-        }
+      // the same download the pill and the list use; this dialog only reads its progress
+      const unsubscribe = subscribeUpdate((state) => {
+        if (state.percent != null) setUpdateState(`${state.percent}%`)
+        if (state.phase === 'ready') setUpdateState('Installing…')
       })
+      try {
+        await downloadOnce(update)
+      } finally {
+        unsubscribe()
+      }
       setUpdateState('Installed — relaunching…')
       try {
         await relaunch()
