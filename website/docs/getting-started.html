@@ -148,6 +148,28 @@ replaces the bundle and relaunches.</p>
 <li>Manifest URL:
   <code>https://github.com/DBDesk/dbdesk-app/releases/latest/download/latest.json</code></li>
 </ul>
+<h3 id="linux-which-file-you-install-decides-how-it-updates">Linux: which file you install decides how it updates</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>You install</th>
+<th>Updates arrive</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.AppImage</code></td>
+<td><strong>From the app</strong> — it downloads the next release, verifies the signature, replaces itself</td>
+</tr>
+<tr>
+<td><code>.deb</code> / <code>.rpm</code></td>
+<td>From your package manager (<code>apt</code>, <code>dnf</code>), like any other system package</td>
+</tr>
+</tbody>
+</table></div>
+<p>The AppImage is the only Linux format the updater can replace: it is a single file the app owns. A package install
+belongs to <code>dpkg</code> or <code>rpm</code>, and an application that upgraded itself through them would be doing something it should
+not. Both are fully supported — only the AppImage updates without you.</p>
 <h2 id="data">Data</h2>
 <div class="table-wrap"><table>
 <thead>
