@@ -83,18 +83,18 @@ const KIND_LABELS = {
   http: 'HTTP gateway'
 }
 
-function StatusBar({ connection }) {
+function StatusBar({ connection, failed }) {
   return (
     <div className="flex h-7 shrink-0 items-center gap-3 border-t border-(--ui-stroke-secondary) bg-(--ui-bg-sidebar) px-3 text-[10.5px] text-(--ui-text-tertiary)">
       <span className="flex items-center gap-1.5">
         <span
           className={
             'size-1.5 rounded-full ' +
-            (connection ? 'bg-emerald-500' : 'bg-(--ui-text-tertiary) opacity-50')
+            (failed ? 'bg-red-500' : connection ? 'bg-emerald-500' : 'bg-(--ui-text-tertiary) opacity-50')
           }
         />
         <span className="text-(--ui-text-secondary)">
-          {connection ? 'Connected' : 'No connection'}
+          {failed ? 'Connection failed' : connection ? 'Connected' : 'No connection'}
         </span>
       </span>
       {/* Name, engine and the write mode are the first things to go when the bar has
@@ -348,6 +348,7 @@ function Shell() {
   const [active, setActive] = useState(null)
   const [editId, setEditId] = useState('')
   const [sheet, setSheet] = useState(null)
+  const [connectError, setConnectError] = useState('')
   const [setupDraft, setSetupDraft] = useState(null)
   const [lastActiveId, setLastActiveId] = useState(() => {
     try {
@@ -423,6 +424,7 @@ function Shell() {
     setLastActiveId(id)
     setStartNew(false)
     setEditId('')
+    setConnectError('')
     setGeneration((value) => value + 1)
     setView('app')
   }
@@ -480,6 +482,7 @@ function Shell() {
           onSettings={() => setSettingsOpen(true)}
           onReviewDraft={(entry) => setup({ ...entry.draft, _draftId: entry.id })}
           resumeId={lastActiveId}
+          notice={connectError}
         />
         {sheet ? (
           <ConnectionSheet
@@ -512,9 +515,14 @@ function Shell() {
           onSettings={() => setSettingsOpen(true)}
           onHome={() => setView('connections')}
           onCloseAll={closeAll}
+          onConnectFailed={(_id, message) => {
+            setConnectError(message)
+            setActive(null)
+            setView('connections')
+          }}
         />
       </div>
-      <StatusBar connection={active} />
+      <StatusBar connection={active} failed={!active && Boolean(connectError)} />
     </div>
     <SettingsDialog
       open={settingsOpen}
