@@ -174,6 +174,7 @@ function ContextMenu({ menu, onClose, onOpen, onEdit, onClone, onTest, onExport,
 }
 
 export default function Launcher({
+  notice = '',
   onOpen,
   onNew,
   onEdit,
@@ -553,6 +554,15 @@ export default function Launcher({
             ⏎ open
           </span>
         </div>
+
+        {notice ? (
+          <div
+            role="alert"
+            className="rounded-[4px] border border-destructive/30 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+          >
+            Could not connect — {notice}
+          </div>
+        ) : null}
 
         {error ? (
           <div className="rounded-[4px] bg-destructive/10 px-3 py-2 font-mono text-[11px] text-destructive">

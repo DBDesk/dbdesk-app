@@ -7669,7 +7669,7 @@ async function pickFilePath(title) {
   }
 }
 
-export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
+export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
   const [connections, setConnections] = useState([])
   const [loaded, setLoaded] = useState(false)
   // An edit is not an open: when the workspace was entered to edit one connection, it must not also restore
@@ -7942,7 +7942,13 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
         if (!cancelled) setTree(result.schemas || [])
       })
       .catch((error) => {
-        if (!cancelled) setErr(errText(error))
+        if (cancelled) return
+        const message = errText(error)
+        setErr(message)
+        // Nothing has been loaded for this connection yet, so the workspace has nothing to offer: an empty
+        // sidebar and a red line. Hand it to the list, which can show why — staying here is nobody's idea of a
+        // connection. A failure *after* data is on screen keeps the person where their tabs are.
+        if (!tree.length) onConnectFailed?.(activeId, message)
       })
       .finally(() => {
         if (!cancelled) setTreeLoading(false)
