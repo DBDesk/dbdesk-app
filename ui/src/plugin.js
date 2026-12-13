@@ -10290,14 +10290,26 @@ export function DbDesk({ onHome, onCloseAll, startNew = false, editConnectionId 
             onClick: () => setTreeOpen(true),
             children: jsx(Codicon, { name: 'menu' })
           }),
+          // Back leaves the workspace and nothing else: the connections stay open, so the list offers them again and
+          // several can be held at once. Closing them is a separate, deliberate action.
           onHome
             ? jsx(Button, {
                 key: 'home',
                 variant: 'ghost',
                 size: 'sm',
-                title: 'Close all connections',
-                onClick: closeAllConnections,
+                title: 'Back to connections — they stay open',
+                onClick: () => onHome(),
                 children: jsx(Codicon, { name: 'chevron-left' })
+              })
+            : null,
+          onCloseAll
+            ? jsx(Button, {
+                key: 'close-all',
+                variant: 'ghost',
+                size: 'sm',
+                title: `Close all connections (${openIds.length})`,
+                onClick: closeAllConnections,
+                children: jsx(Codicon, { name: 'close-all' })
               })
             : null,
           jsx(Codicon, { key: 'i', name: 'database', className: 'hidden shrink-0 text-(--ui-text-secondary) sm:block' }),
