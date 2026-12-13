@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge, Button, Codicon, cn, host, rest } from './sdk-shim.jsx'
+import { connectFailures, onConnectFailures } from './connect-failures.js'
 import { chord } from './platform.js'
 import { connectionTarget } from './connection-target.js'
 import { checkOnce, downloadOnce, relaunchApp, subscribeUpdate } from './updates.js'
@@ -45,6 +46,9 @@ const targetOf = connectionTarget
 
 function ConnectionRow({ connection, onOpen, onExport, onMenu }) {
   const kind = kindOf(connection)
+  // Read straight from the record rather than through a prop: the list re-renders when it changes, and a card that
+  // has to be handed its own failure from three levels up is a card nobody keeps in step.
+  const failed = connectFailures()[connection.id]
   return (
     <div
       className={cn(
@@ -74,7 +78,7 @@ function ConnectionRow({ connection, onOpen, onExport, onMenu }) {
               decides the click. It gets the full width and wraps, and the endpoint below takes the ellipsis.
               The badges sit on their own line so a long name never pushes them around. */}
           <span className="min-w-0 text-[13px] leading-snug font-medium break-words">{connection.name}</span>
-          {connection.production || connection.readonly ? (
+          {connection.production || connection.readonly || failed ? (
             <span className="mt-0.5 flex flex-wrap items-center gap-1">
               {connection.production ? (
                 <Badge variant="destructive" size="xs">
@@ -85,6 +89,14 @@ function ConnectionRow({ connection, onOpen, onExport, onMenu }) {
                 <Badge variant="outline" size="xs">
                   read-only
                 </Badge>
+              ) : null}
+              {/* The last attempt refused. The message rides on the title: a badge without the reason is a nag. */}
+              {failed ? (
+                <span title={failed.message || 'The last attempt failed'}>
+                  <Badge variant="destructive" size="xs">
+                    failed
+                  </Badge>
+                </span>
               ) : null}
             </span>
           ) : null}
@@ -187,6 +199,10 @@ export default function Launcher({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const [failures, setFailures] = useState(() => connectFailures())
+
+  useEffect(() => onConnectFailures(setFailures), [])
+
   const [reloadKey, setReloadKey] = useState(0)
   const [importOpen, setImportOpen] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)

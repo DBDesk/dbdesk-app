@@ -20,6 +20,8 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { clearConnectFailed, markConnectFailed } from './connect-failures.js'
+
 // Where a connection *is*, as one line of text. Same rule as ui/src/connection-target.js, which the standalone
 // launcher imports; it is repeated here because this file is copied verbatim into the Hermes plugin and may only
 // import the SDK. `tests/test_connection_target.py` runs both copies against the same cases and fails if they
@@ -7939,7 +7941,10 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
     setErr('')
     call(`/connections/${activeId}/tree?database=${encodeURIComponent(activeDb)}`)
       .then((result) => {
-        if (!cancelled) setTree(result.schemas || [])
+        if (cancelled) return
+        setTree(result.schemas || [])
+        // it opened, so the marker on the card is no longer true
+        clearConnectFailed(activeId)
       })
       .catch((error) => {
         if (cancelled) return
@@ -7948,7 +7953,10 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
         // Nothing has been loaded for this connection yet, so the workspace has nothing to offer: an empty
         // sidebar and a red line. Hand it to the list, which can show why — staying here is nobody's idea of a
         // connection. A failure *after* data is on screen keeps the person where their tabs are.
-        if (!tree.length) onConnectFailed?.(activeId, message)
+        if (!tree.length) {
+          markConnectFailed(activeId, message)
+          onConnectFailed?.(activeId, message)
+        }
       })
       .finally(() => {
         if (!cancelled) setTreeLoading(false)
