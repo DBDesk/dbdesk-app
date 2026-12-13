@@ -11,7 +11,7 @@
     "bundle": "npm run build:ui && tauri build"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.6"
+    "@tauri-apps/cli": "^2.13.0"
   },
   "engines": {
     "node": ">=22.12"
