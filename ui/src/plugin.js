@@ -9558,6 +9558,9 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
           return
         }
         if (filterOpen) {
+          // With a filter in force, Escape cannot hide the criteria — there would be no way back to them without
+          // re-opening the panel. It closes the panel only when it is empty.
+          if (filters.some((item) => filterValid(item))) return
           setFilterOpen(false)
           return
         }
@@ -10901,7 +10904,10 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
                             }
                           })
                         : null,
-                      selected && filterOpen
+                      // A filter that is in force must be visible: a row count that looks wrong with no visible reason
+                      // is the worst kind of wrong. The panel stays as long as one filter is valid, whether or not the
+                      // toggle was used to close it.
+                      selected && (filterOpen || filters.some((item) => filterValid(item)))
                         ? jsxs('div', {
                             key: 'filter-panel',
                             className:

@@ -34,3 +34,16 @@ class ConnectFailureMarkerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VisibleFilterTest(unittest.TestCase):
+    """A filter in force must be visible; a wrong row count with no visible reason is the worst kind of wrong."""
+
+    def test_the_panel_stays_when_a_filter_is_valid(self) -> None:
+        plugin = source("plugin.js")
+        self.assertIn("filterOpen || filters.some((item) => filterValid(item))", plugin)
+
+    def test_escape_cannot_hide_a_filter_in_force(self) -> None:
+        plugin = source("plugin.js")
+        body = plugin[plugin.index("if (filterOpen) {") :]
+        self.assertIn("if (filters.some((item) => filterValid(item))) return", body[:400])
