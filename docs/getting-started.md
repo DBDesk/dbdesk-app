@@ -79,7 +79,18 @@ replaces the bundle and relaunches.
 - The first build with the updater (0.7.1) must be installed manually once;
   later versions update in place.
 - Manifest URL:
-  `https://github.com/wzul/dbdesk-app/releases/latest/download/latest.json`
+  `https://github.com/DBDesk/dbdesk-app/releases/latest/download/latest.json`
+
+### Linux: which file you install decides how it updates
+
+| You install | Updates arrive |
+|---|---|
+| `.AppImage` | **From the app** — it downloads the next release, verifies the signature, replaces itself |
+| `.deb` / `.rpm` | From your package manager (`apt`, `dnf`), like any other system package |
+
+The AppImage is the only Linux format the updater can replace: it is a single file the app owns. A package install
+belongs to `dpkg` or `rpm`, and an application that upgraded itself through them would be doing something it should
+not. Both are fully supported — only the AppImage updates without you.
 
 ## Data
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DB Desk",
-  "version": "0.17.8",
+  "version": "0.17.21",
   "identifier": "com.wzul.dbdesk",
   "build": {
     "frontendDist": "../ui/dist"
@@ -43,7 +43,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/wzul/dbdesk-app/releases/latest/download/latest.json"
+        "https://github.com/DBDesk/dbdesk-app/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENEOEYxN0I5MURCNjU5MTIKUldRU1diWWR1UmVQelgvdDA2WE1uRHhyc29YS3N3RGF5TEpCOTBNbkJPNnEzcVlsNHB0cjZPS20K"
     }

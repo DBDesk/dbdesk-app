@@ -49,7 +49,7 @@ def operators_for(type_name: str) -> list[str]:
 
 
 TEXT_OPS = ["contains", "contains_cs", "startswith", "startswith_cs", "endswith", "endswith_cs"]
-COMPARE = ["eq", "neq", "gt", "lt", "gte", "lte", "isnull", "notnull"]
+COMPARE = ["eq", "neq", "gt", "lt", "gte", "lte", "in", "notin", "isnull", "notnull"]
 
 
 @unittest.skipIf(NODE is None, "node is not installed")

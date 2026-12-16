@@ -11,12 +11,13 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Codicon } from './sdk-shim.jsx'
 import {
   autoUpdateEnabled,
-  checkForUpdate,
+  checkOnce,
   clearPendingUpdate,
-  installUpdate,
+  downloadOnce,
   isDesktopApp,
   pendingUpdate,
-  relaunchApp
+  relaunchApp,
+  subscribeUpdate
 } from './updates.js'
 
 const POLL_MS = 6 * 60 * 60 * 1000
@@ -42,7 +43,7 @@ export default function UpdatePill({ version }) {
       if (busy.current || cancelled) return
       busy.current = true
       try {
-        const found = await checkForUpdate()
+        const found = await checkOnce()
         if (!found || cancelled) return
         setTarget(found.version)
         if (!autoUpdateEnabled()) {
@@ -50,9 +51,15 @@ export default function UpdatePill({ version }) {
           return
         }
         setPhase('downloading')
-        await installUpdate(found, (value) => {
-          if (!cancelled) setPercent(value)
+        // The list and settings read the same progress: whoever started the download, all three show it.
+        const unsubscribe = subscribeUpdate((state) => {
+          if (!cancelled && state.percent != null) setPercent(state.percent)
         })
+        try {
+          await downloadOnce(found)
+        } finally {
+          unsubscribe()
+        }
         if (!cancelled) setPhase('ready')
       } catch (error) {
         if (!cancelled) {

@@ -4,7 +4,7 @@
 //! backend built these clauses per dialect; this is the Rust port of that rule. The clause is appended to the
 //! same `SELECT * FROM ...` the row reader already uses, so a filter cannot change which table is read.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::store::Connection;
 use crate::{ApiError, bad_request};
@@ -45,6 +45,18 @@ fn literal(dialect: &str, value: &str) -> String {
         _ => value.replace('\'', "''"),
     };
     format!("'{escaped}'")
+}
+
+/// `in` takes a comma-separated list, optionally wrapped in parentheses. Quotes around a value are a visual
+/// affordance, not part of the value: `('Ali', 'Siti')` and `Ali, Siti` mean the same list.
+fn in_values(raw: &str) -> Vec<String> {
+    raw.trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split(',')
+        .map(|value| value.trim().trim_matches('\'').trim_matches('"').to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
 }
 
 fn like_escape(value: &str) -> String {
@@ -108,6 +120,19 @@ pub fn where_clause(dialect: &str, filters: &[Value]) -> Result<String, ApiError
                     _ => format!("%{escaped}"),
                 };
                 clauses.push(text_match(&dialect, &target, &op, &value, &pattern, insensitive)?);
+            }
+            "in" | "notin" => {
+                let values = in_values(&value);
+                if values.is_empty() {
+                    continue;
+                }
+                let list = values
+                    .iter()
+                    .map(|value| literal(&dialect, value))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let operator = if op == "in" { "IN" } else { "NOT IN" };
+                clauses.push(format!("{target} {operator} ({list})"));
             }
             "eq" | "neq" | "gt" | "lt" | "gte" | "lte" => {
                 let compare = match op.as_str() {
@@ -212,6 +237,120 @@ fn text_match(
     }
 }
 
+/// A MongoDB filter document for the grid's filters. Raw rows are the JSON a Mongo user expects; column rows
+/// become the matching `$` operators. Empty filters mean "everything".
+pub fn mongo_filter(filters: &[Value]) -> Result<String, ApiError> {
+    let mut parts: Vec<Value> = Vec::new();
+    for item in filters.iter().take(8) {
+        let Some(object) = item.as_object() else { continue };
+        if object.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = object.get("raw").and_then(Value::as_str).unwrap_or("").trim();
+        let mode = object.get("mode").and_then(Value::as_str).unwrap_or("");
+        let column = object.get("column").and_then(Value::as_str).unwrap_or("").trim();
+        if mode == "raw" || (!raw.is_empty() && column.is_empty()) {
+            if raw.is_empty() {
+                continue;
+            }
+            let parsed: Value = serde_json::from_str(raw)
+                .map_err(|_| bad_request("a MongoDB filter must be a JSON object"))?;
+            if !parsed.is_object() {
+                return Err(bad_request("a MongoDB filter must be a JSON object"));
+            }
+            parts.push(parsed);
+            continue;
+        }
+        if column.is_empty() {
+            continue;
+        }
+        let mut op = object.get("op").and_then(Value::as_str).unwrap_or("eq").to_ascii_lowercase();
+        let mut insensitive = object.get("insensitive").and_then(Value::as_bool).unwrap_or(true);
+        if let Some(base) = op.strip_suffix("_cs") {
+            op = base.to_string();
+            insensitive = false;
+        }
+        let value = object.get("value").cloned().unwrap_or(Value::Null);
+        let condition = match op.as_str() {
+            "isnull" | "notnull" => {
+                let condition = json!({ "$eq": Value::Null });
+                if op == "notnull" { json!({ "$ne": Value::Null }) } else { condition }
+            }
+            "contains" | "startswith" | "endswith" => {
+                let text = value.as_str().unwrap_or("").to_string();
+                let escaped = text.replace('\\', "\\\\").replace('.', "\\.").replace('*', "\\*");
+                let pattern = match op.as_str() {
+                    "contains" => escaped,
+                    "startswith" => format!("^{escaped}"),
+                    _ => format!("{escaped}$"),
+                };
+                let mut regex = json!({ "$regex": pattern });
+                if insensitive {
+                    regex["$options"] = json!("i");
+                }
+                regex
+            }
+            "in" | "notin" => {
+                let values: Vec<Value> = in_values(value.as_str().unwrap_or(""))
+                    .into_iter()
+                    .map(|item| serde_json::from_str(&item).unwrap_or(Value::String(item)))
+                    .collect();
+                if values.is_empty() {
+                    continue;
+                }
+                if op == "in" { json!({ "$in": values }) } else { json!({ "$nin": values }) }
+            }
+            "eq" | "neq" | "gt" | "lt" | "gte" | "lte" => {
+                let operator = match op.as_str() {
+                    "eq" => None,
+                    "neq" => Some("$ne"),
+                    "gt" => Some("$gt"),
+                    "lt" => Some("$lt"),
+                    "gte" => Some("$gte"),
+                    "lte" => Some("$lte"),
+                    _ => None,
+                };
+                match operator {
+                    Some(operator) => json!({ operator: value }),
+                    None => value,
+                }
+            }
+            _ => value,
+        };
+        parts.push(json!({ column: condition }));
+    }
+    if parts.is_empty() {
+        return Ok(String::new());
+    }
+    let document = if parts.len() == 1 { parts.remove(0) } else { json!({ "$and": parts }) };
+    Ok(document.to_string())
+}
+
+/// The Redis key pattern for the grid. Redis has no columns to compare; a raw row is a pattern (`user:*`), and
+/// a column row uses its value as one.
+pub fn redis_pattern(filters: &[Value]) -> String {
+    for item in filters.iter().take(8) {
+        let Some(object) = item.as_object() else { continue };
+        if object.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = object.get("raw").and_then(Value::as_str).unwrap_or("").trim();
+        if !raw.is_empty() {
+            return raw.to_string();
+        }
+        let value = text(object.get("value"));
+        if !value.is_empty() {
+            return match object.get("op").and_then(Value::as_str).unwrap_or("eq") {
+                "contains" => format!("*{value}*"),
+                "startswith" => format!("{value}*"),
+                "endswith" => format!("*{value}"),
+                _ => value,
+            };
+        }
+    }
+    "*".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +384,34 @@ mod tests {
         assert_eq!(where_clause("postgres", &filters).unwrap(), "(post_author = 1)");
         let bad = vec![json!({ "mode": "raw", "raw": "1=1; drop table x" })];
         assert!(where_clause("postgres", &bad).is_err());
+    }
+
+    #[test]
+    fn mongo_and_redis_get_their_own_filter_shapes() {
+        let filters = vec![json!({
+            "mode": "column", "column": "name", "op": "contains", "value": "ali"
+        })];
+        let mongo = mongo_filter(&filters).unwrap();
+        assert!(mongo.contains("\"$regex\":\"ali\""), "{mongo}");
+        assert!(mongo.contains("\"$options\":\"i\""), "{mongo}");
+        assert_eq!(redis_pattern(&filters), "*ali*");
+        let raw = vec![json!({ "mode": "raw", "raw": "{\"age\":{\"$gt\":18}}" })];
+        assert_eq!(mongo_filter(&raw).unwrap(), "{\"age\":{\"$gt\":18}}");
+        assert_eq!(redis_pattern(&raw), "{\"age\":{\"$gt\":18}}");
+    }
+
+    #[test]
+    fn an_in_list_is_quoted_per_value() {
+        let filters = vec![json!({
+            "mode": "column", "column": "name", "op": "in", "value": "Ali, 'Siti'"
+        })];
+        assert_eq!(
+            where_clause("postgres", &filters).unwrap(),
+            "\"name\" IN ('Ali', 'Siti')"
+        );
+        let mongo = mongo_filter(&filters).unwrap();
+        assert!(mongo.contains("\"$in\""), "{mongo}");
+        assert!(mongo.contains("\"Ali\""), "{mongo}");
     }
 
     #[test]

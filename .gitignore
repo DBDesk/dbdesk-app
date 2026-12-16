@@ -4,6 +4,8 @@ ui/node_modules/
 
 # build output
 ui/dist/
+ui/test-results/
+ui/playwright-report/
 dist-sidecar/
 build-sidecar/
 src-tauri/target/

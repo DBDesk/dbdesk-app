@@ -33,6 +33,11 @@ Those two gates exist because the features are safe on your own machine and not
 on a shared host: an SSH tunnel is an outbound connection the server makes on
 your behalf, and a SQLite path is an arbitrary local file read.
 
+The login throttle counts the socket address by default. If you run behind a
+proxy that overwrites `CF-Connecting-IP`, `X-Real-IP` or `X-Forwarded-For`, set
+`DBDESK_TRUST_PROXY=1`; without it a direct client cannot rotate its throttle
+key by spoofing those headers.
+
 Still true on the server: read-only is the default per connection, production
 writes ask for approval, secrets are AES-GCM encrypted at rest, and AI requests
 carry SQL and schema names only.

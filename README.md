@@ -16,7 +16,7 @@ and the UI. (The Hermes plugin and the `dbdesk` CLI still use the Python backend
 
 ## Download
 
-[**Latest release**](https://github.com/wzul/dbdesk-app/releases/latest)
+[**Latest release**](https://github.com/DBDesk/dbdesk-app/releases/latest)
 
 | Platform | Package |
 |---|---|
