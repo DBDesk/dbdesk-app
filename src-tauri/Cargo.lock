@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "dbdesk"
-version = "0.17.20"
+version = "0.17.21"
 dependencies = [
  "serde",
  "serde_json",
