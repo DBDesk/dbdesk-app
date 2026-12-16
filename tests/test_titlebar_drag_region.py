@@ -46,8 +46,19 @@ class WindowConfigTest(unittest.TestCase):
         self.assertEqual(BASE["app"]["windows"], [])
 
     def test_bundle_identifier_and_updater_are_untouched(self):
+        """The updater endpoint is a promise to every installed app: it must keep resolving."""
         self.assertEqual(BASE["identifier"], "com.wzul.dbdesk")
-        self.assertIn("github.com/wzul/dbdesk-app/releases", BASE["plugins"]["updater"]["endpoints"][0])
+        endpoint = BASE["plugins"]["updater"]["endpoints"][0]
+        self.assertTrue(
+            endpoint.endswith("/dbdesk-app/releases/latest/download/latest.json"),
+            f"the updater must point at the dbdesk-app release manifest, got {endpoint!r}",
+        )
+        self.assertRegex(
+            endpoint,
+            r"^https://github\.com/[A-Za-z0-9-]+/dbdesk-app/releases/latest/download/latest\.json$",
+        )
+        # the repo lives in the DBDesk organization; a personal-account path is a redirect, not a home
+        self.assertNotIn("/wzul/", endpoint)
 
     def test_traffic_lights_sit_inside_the_band(self):
         """Kept for the day the overlay comes back: with the band gone, this asserts the file is gone."""

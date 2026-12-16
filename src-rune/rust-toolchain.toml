@@ -1,0 +1,5 @@
+# The Rune revision in Cargo.toml uses `Option::map_or_default`, which is not in 1.96 but is in 1.99.
+# Pinning here means `cargo build` in this directory uses the toolchain that can actually compile it, instead of
+# failing with an unstable-feature error that says nothing about the real cause.
+[toolchain]
+channel = "1.99.1"

@@ -79,7 +79,7 @@
       var platforms = m.platforms;
       var auto = detect();
       var anyShown = false;
-      var tagBase = 'https://github.com/wzul/dbdesk-app/releases/download/v' + m.version + '/DB.Desk_' + m.version + '_';
+      var tagBase = 'https://github.com/DBDesk/dbdesk-app/releases/download/v' + m.version + '/DB.Desk_' + m.version + '_';
 
       // latest.json lists what the *updater* downloads. On macOS that is the
       // .app.tar.gz, but a first-time visitor wants the DMG — same release, same
@@ -117,7 +117,7 @@
       if (extras) {
         var linuxKey = platforms['linux-x86_64'] ? 'x64' : platforms['linux-aarch64'] ? 'arm64' : '';
         if (linuxKey) {
-          var rel = 'https://github.com/wzul/dbdesk-app/releases/download/v' + m.version + '/DB.Desk_' + m.version + '_' + linuxKey;
+          var rel = 'https://github.com/DBDesk/dbdesk-app/releases/download/v' + m.version + '/DB.Desk_' + m.version + '_' + linuxKey;
           var deb = extras.querySelector('[data-dl-deb]');
           var rpm = extras.querySelector('[data-dl-rpm]');
           if (deb) deb.setAttribute('href', rel + '.deb');
@@ -133,7 +133,7 @@
       // page instead of leaving the hero without a download at all.
       if (autoBtn && autoBtn.hidden) {
         autoBtn.hidden = false;
-        autoBtn.setAttribute('href', 'https://github.com/wzul/dbdesk-app/releases/latest');
+        autoBtn.setAttribute('href', 'https://github.com/DBDesk/dbdesk-app/releases/latest');
         var autoLabel = autoBtn.querySelector('[data-dl-label]');
         if (autoLabel) autoLabel.textContent = 'All downloads';
       }
@@ -143,7 +143,7 @@
       if (!anyShown) {
         buttons.forEach(function (btn) {
           btn.hidden = false;
-          btn.setAttribute('href', 'https://github.com/wzul/dbdesk-app/releases/latest');
+          btn.setAttribute('href', 'https://github.com/DBDesk/dbdesk-app/releases/latest');
         });
       }
     })

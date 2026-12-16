@@ -3,6 +3,10 @@ name: build
 on:
   push:
     branches: [main]
+    # A tag gets its own concurrency group, so a release's build can no longer be cancelled by the next
+    # push to main — which is how v0.17.18 was lost: the tag's commit was built, cancelled, and release
+    # then refused to publish a build that ended as null.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 

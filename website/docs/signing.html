@@ -55,10 +55,10 @@
       <a href="/#download">Download</a>
     </nav>
     <div class="nav-actions">
-      <a class="btn btn-ghost" href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">
+      <a class="btn btn-ghost" href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">
         <svg><use href="#i-github"/></svg> GitHub
       </a>
-      <a class="btn btn-primary" href="https://github.com/wzul/dbdesk-app/releases/latest">Download</a>
+      <a class="btn btn-primary" href="https://github.com/DBDesk/dbdesk-app/releases/latest">Download</a>
     </div>
     <details class="nav-mobile">
       <summary aria-label="Menu" role="button"><svg class="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></summary>
@@ -70,7 +70,7 @@
         <a href="/#mcp">MCP</a>
         <a href="/security/">Security</a>
         <a href="/docs/" aria-current="page">Docs</a>
-        <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
+        <a href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
       </div>
     </details>
   </div>
@@ -90,7 +90,7 @@ other people, and requires a paid Apple Developer account.</p>
 <h2 id="install-an-unsigned-build-no-apple-developer-account">Install an unsigned build (no Apple Developer account)</h2>
 <p><strong>Build it on the Mac that will run it</strong> — locally built apps are not
 quarantined, so Gatekeeper does not complain at all:</p>
-<pre><code class="language-bash">git clone https://github.com/wzul/dbdesk-app
+<pre><code class="language-bash">git clone https://github.com/DBDesk/dbdesk-app
 cd dbdesk-app
 make install          # Node, Python deps
 make bundle           # Python + Rust toolchain required
@@ -190,7 +190,7 @@ from developer.apple.com if it leaks.</p>
 Nothing here asks you to trust a key we hold: the signature names the workflow that
 produced the file.</p>
 <pre><code class="language-bash">TAG=v0.13.12
-BASE=https://github.com/wzul/dbdesk-app/releases/download/$TAG
+BASE=https://github.com/DBDesk/dbdesk-app/releases/download/$TAG
 
 # 1. checksums and signature
 curl -LO &quot;$BASE/SHA256SUMS.txt&quot; -LO &quot;$BASE/SHA256SUMS.txt.bundle&quot;
@@ -198,7 +198,7 @@ curl -LO &quot;$BASE/SHA256SUMS.txt&quot; -LO &quot;$BASE/SHA256SUMS.txt.bundle&
 # 2. which workflow signed it — keyless, so this is the whole identity
 cosign verify-blob \
   --bundle SHA256SUMS.txt.bundle \
-  --certificate-identity-regexp '^https://github.com/wzul/dbdesk-app/.github/workflows/release.yml@refs/.*$' \
+  --certificate-identity-regexp '^https://github.com/DBDesk/dbdesk-app/.github/workflows/release.yml@refs/.*$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS.txt
 
@@ -206,15 +206,15 @@ cosign verify-blob \
 sha256sum --ignore-missing -c SHA256SUMS.txt
 
 # 4. and where it was built
-gh attestation verify DB.Desk_${TAG#v}_aarch64.dmg --repo wzul/dbdesk-app
+gh attestation verify DB.Desk_${TAG#v}_aarch64.dmg --repo DBDesk/dbdesk-app
 </code></pre>
 <p>If step 2 prints <code>Verified OK</code>, the checksum list came from this repository's release
 workflow and has not been altered since. If step 3 prints <code>OK</code> for your file, the file
 is the one that list describes.</p>
 <p>A dry run of the same steps without publishing a release:</p>
-<pre><code class="language-bash">gh workflow run release.yml --repo wzul/dbdesk-app     # workflow_dispatch, dry_run=true
+<pre><code class="language-bash">gh workflow run release.yml --repo DBDesk/dbdesk-app     # workflow_dispatch, dry_run=true
 </code></pre>
-      <p class="docs-edit"><a href="https://github.com/wzul/dbdesk-app/blob/main/docs/signing.md" target="_blank" rel="noopener">Edit this page on GitHub</a></p>
+      <p class="docs-edit"><a href="https://github.com/DBDesk/dbdesk-app/blob/main/docs/signing.md" target="_blank" rel="noopener">Edit this page on GitHub</a></p>
     </article>
     <aside class="docs-toc"><p class="docs-toc-title">On this page</p><a class="docs-toc-l2" href="#install-an-unsigned-build-no-apple-developer-account">Install an unsigned build (no Apple Developer account)</a><a class="docs-toc-l3" href="#what-you-need">What you need</a><a class="docs-toc-l3" href="#create-the-certificate">Create the certificate</a><a class="docs-toc-l3" href="#add-the-github-secrets">Add the GitHub secrets</a><a class="docs-toc-l3" href="#what-the-workflow-does">What the workflow does</a><a class="docs-toc-l3" href="#entitlements">Entitlements</a><a class="docs-toc-l3" href="#verify-a-build">Verify a build</a><a class="docs-toc-l3" href="#local-signed-build">Local signed build</a><a class="docs-toc-l2" href="#verifying-a-release">Verifying a release</a></aside>
   </div>
@@ -226,11 +226,11 @@ is the one that list describes.</p>
       <span>DB Desk · dbdesk.app — a native database browser for macOS, Windows and Linux</span>
     </div>
     <div class="foot-links">
-      <a href="https://github.com/wzul/dbdesk-app" target="_blank" rel="noopener">Source</a>
+      <a href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">Source</a>
       <a href="/docs/" aria-current="page">Docs</a>
-      <a href="https://github.com/wzul/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/DBDesk/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
       <a href="/security/">Security</a>
-      <a href="https://github.com/wzul/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
+      <a href="https://github.com/DBDesk/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
     </div>
     <div>© <span id="year">2026</span> DB Desk</div>
   </div>

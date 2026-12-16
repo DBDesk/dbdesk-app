@@ -65,10 +65,34 @@ class RestartAfterUpdateTest(unittest.TestCase):
     def test_a_failed_restart_is_not_reported_as_a_failed_update(self) -> None:
         launcher = source("launcher.jsx")
         self.assertIn("quit and open DB Desk again", launcher, "the message must name the thing that works")
-        download = launcher.index("await update.downloadAndInstall")
+        # The download itself is shared now (one release, one fetch), so the launcher awaits `downloadOnce`.
+        download = launcher.index("await downloadOnce(update)")
         flag = launcher.index("installed = true")
         self.assertLess(download, flag, "the install flag is set after the install resolves, not before")
         self.assertIn("installed", launcher[flag : flag + 400], "the message must depend on that flag")
+
+
+class OneDownloadTest(unittest.TestCase):
+    """Three surfaces used to fetch the same release at once and report two different percentages."""
+
+    def test_only_updates_js_calls_download_and_install(self) -> None:
+        for name in ("launcher.jsx", "settings-dialog.jsx", "update-pill.jsx"):
+            self.assertNotIn(
+                "downloadAndInstall",
+                source(name),
+                f"{name} must go through downloadOnce, or the same release is fetched twice",
+            )
+        self.assertIn("downloadAndInstall", source("updates.js"))
+
+    def test_the_shared_download_is_single_flight(self) -> None:
+        updates = source("updates.js")
+        body = updates[updates.index("export function downloadOnce") :]
+        self.assertIn("if (inFlight) return inFlight", body, "a second caller must join the running download")
+
+    def test_one_check_is_shared_too(self) -> None:
+        updates = source("updates.js")
+        body = updates[updates.index("export function checkOnce") :]
+        self.assertIn("if (!force && pendingCheck) return pendingCheck", body)
 
 
 if __name__ == "__main__":
