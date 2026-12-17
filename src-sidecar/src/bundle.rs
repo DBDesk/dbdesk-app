@@ -190,7 +190,7 @@ fn document(items: Vec<Value>, include_secrets: bool, passphrase: &str, extras: 
     let salt = random_bytes::<16>()?;
     let nonce = random_bytes::<12>()?;
     let mut key = [0u8; 32];
-    let params = Params::new(14, 8, 1, 32).map_err(|error| internal("bundle", error))?;
+    let params = Params::new(14, 8, 1).map_err(|error| internal("bundle", error))?;
     scrypt(passphrase.as_bytes(), &salt, &params, &mut key).map_err(|error| internal("bundle", error))?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|error| internal("bundle", error))?;
     let ciphertext = cipher
@@ -241,7 +241,7 @@ fn open(bundle: &str, passphrase: &str) -> Result<Value, ApiError> {
     let r = kdf.get("r").and_then(Value::as_i64).unwrap_or(8).clamp(1, 64) as u32;
     let p = kdf.get("p").and_then(Value::as_i64).unwrap_or(1).clamp(1, 16) as u32;
     let mut key = [0u8; 32];
-    let params = Params::new(log_n, r, p, 32).map_err(|error| internal("bundle", error))?;
+    let params = Params::new(log_n, r, p).map_err(|error| internal("bundle", error))?;
     scrypt(passphrase.as_bytes(), &salt, &params, &mut key)
         .map_err(|_| bad_request("could not decrypt the bundle (wrong passphrase?)"))?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|error| internal("bundle", error))?;

@@ -69,7 +69,9 @@ pub fn hash_password_default(password: &str) -> Result<String, String> {
 }
 
 fn scrypt_raw(password: &[u8], salt: &[u8], n: u64, r: u32, p: u32, len: usize) -> Result<Vec<u8>, String> {
-    let params = scrypt::Params::new((n as f64).log2() as u8, r, p, len)
+    // scrypt 0.12 drops the output length from Params::new; the buffer below decides how many bytes are written,
+    // and `out` is allocated at exactly `len`, so a stored hash of any length still verifies.
+    let params = scrypt::Params::new((n as f64).log2() as u8, r, p)
         .map_err(|error| format!("scrypt parameters: {error}"))?;
     let mut out = vec![0u8; len];
     scrypt::scrypt(password, salt, &params, &mut out).map_err(|error| format!("scrypt: {error}"))?;
