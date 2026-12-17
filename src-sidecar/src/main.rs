@@ -9,13 +9,16 @@
 //! so by name instead of returning an empty page.
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 mod ai;
 mod approvals;
+mod bundle;
 mod cassandra;
 mod agent;
 mod connections;
 mod ddl;
+mod decrypt;
 mod engine;
 mod filters;
 mod mcp;
@@ -27,8 +30,10 @@ mod oracle;
 mod rest_http;
 mod server_mode;
 mod state;
+mod ssh_config;
 mod store;
 mod tableplus;
+mod timezone;
 mod transfer;
 mod tunnel;
 
@@ -212,7 +217,7 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
     let offset = body.offset.unwrap_or(0).max(0);
     let started = Instant::now();
     let where_sql = filters::where_clause(filters::dialect_for(&connection), &body.filters)?;
-    let page = engine::rows(
+    let mut page = engine::rows(
         &connection,
         &RowQuery {
             database: &database,
@@ -223,9 +228,12 @@ async fn table_rows(State(app): State<App>, Json(body): Json<RowsBody>) -> Api<V
             order_by: &body.order_by,
             order_dir: &body.order_dir,
             where_sql: &where_sql,
+            filters: &body.filters,
         },
     )
     .await?;
+    decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     Ok(Json(json!({
         "columns": page.columns,
         "rows": page.rows,
@@ -303,6 +311,9 @@ async fn connection_test(State(app): State<App>, Json(body): Json<Value>) -> Api
     };
     // Test the form on screen, not the version last saved: the draft's fields are laid over the stored ones.
     let mut connection = connections::prepare(existing.as_ref(), &object)?;
+    if let Some((status, detail)) = server_mode::stored_connection_violation(&connection) {
+        return Err(ApiError(status, detail));
+    }
     if connection.kind == "mcp" && !connection.mcp_url.trim().is_empty() {
         match mcp::access_token(&app.store, &app.store.data_dir(), &connection.mcp_url).await {
             Ok(token) if !token.is_empty() => connection.token = Some(token),
@@ -330,6 +341,115 @@ async fn connection_password(State(app): State<App>, Path(id): Path<String>) -> 
         approvals::audit_entry(&id, "<reveal-password>", "revealed", None, ""),
     );
     Ok(Json(json!({ "password": password })))
+}
+
+async fn connection_clone(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
+    let mut list = app.store.all();
+    let Some(source) = list.iter().find(|connection| connection.id == id).cloned() else {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("connection '{id}' not found")));
+    };
+    let mut clone = source.clone();
+    clone.id = state::fresh_id("c");
+    clone.name = format!("{} (copy)", if source.name.is_empty() { "Connection" } else { &source.name })
+        .chars()
+        .take(120)
+        .collect();
+    list.push(clone.clone());
+    let mut store = app.store.snapshot();
+    store.save(list).map_err(bad_request)?;
+    app.store.reload();
+    Ok(Json(json!({ "connection": connections::public(&clone) })))
+}
+
+/// `POST /api/connections/export`: a portable bundle, optionally encrypted, with the passwords inside.
+async fn bundle_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let ids = body
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .filter(|id| !id.trim().is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let include = body.get("include_secrets").and_then(Value::as_bool).unwrap_or(false);
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    Ok(Json(bundle::export_connections(&app.store, &ids, include, passphrase)?))
+}
+
+async fn bundle_import(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let bundle = body.get("bundle").and_then(Value::as_str).unwrap_or("");
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    let preview = body.get("preview").and_then(Value::as_bool).unwrap_or(false);
+    let mut store = app.store.snapshot();
+    let answer = bundle::import_connections(&mut store, bundle, passphrase, preview)?;
+    app.store.reload();
+    Ok(Json(answer))
+}
+
+/// `POST /api/backup/export`: every connection, plus views and saved queries.
+async fn backup_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let include = body.get("include_secrets").and_then(Value::as_bool).unwrap_or(false);
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    Ok(Json(bundle::export_backup(&app.store, include, passphrase)?))
+}
+
+async fn backup_import(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let bundle = body.get("bundle").and_then(Value::as_str).unwrap_or("");
+    let passphrase = body.get("passphrase").and_then(Value::as_str).unwrap_or("");
+    let preview = body.get("preview").and_then(Value::as_bool).unwrap_or(false);
+    let mut store = app.store.snapshot();
+    let answer = bundle::import_backup(&mut store, bundle, passphrase, preview)?;
+    app.store.reload();
+    Ok(Json(answer))
+}
+
+async fn ssh_config_hosts() -> Api<Value> {
+    let hosts = ssh_config::read_config();
+    Ok(Json(json!({ "hosts": hosts })))
+}
+
+async fn connection_databases_draft(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let mut object = body.as_object().cloned().unwrap_or_default();
+    let id = object.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let existing = if id.is_empty() {
+        None
+    } else {
+        Some(app.store.connection(&id).map_err(internal)?)
+    };
+    // A draft that has not named a database cannot be listed without one, so the probe connects to the
+    // maintenance database the family provides. Saving still requires a name; this only reads the list.
+    let family = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(engine::family)
+        .unwrap_or("postgres");
+    // Engines with no list to give answer with an empty one instead of a validation error.
+    if !matches!(family, "postgres" | "mysql" | "mssql" | "clickhouse") {
+        return Ok(Json(json!({ "databases": [] })));
+    }
+    let named = object.get("dbname").and_then(Value::as_str).map(|name| !name.trim().is_empty()).unwrap_or(false);
+    if !named {
+        let maintenance = match family {
+            "postgres" => "postgres",
+            "clickhouse" => "default",
+            "mssql" => "master",
+            // SHOW DATABASES needs no schema, but the connection still has to name one: `mysql` always exists.
+            "mysql" => "mysql",
+            _ => "",
+        };
+        if !maintenance.is_empty() {
+            object.insert("dbname".to_string(), Value::String(maintenance.to_string()));
+        }
+    }
+    let connection = connections::prepare(existing.as_ref(), &object)?;
+    if let Some((status, detail)) = server_mode::stored_connection_violation(&connection) {
+        return Err(ApiError(status, detail));
+    }
+    let databases = connections::databases(&connection).await?;
+    Ok(Json(json!({ "databases": databases })))
 }
 
 async fn connection_databases(State(app): State<App>, Path(id): Path<String>) -> Api<Value> {
@@ -543,7 +663,7 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
         .cloned()
         .unwrap_or_default();
     let where_sql = filters::where_clause(filters::dialect_for(&connection), &filters_value)?;
-    let page = engine::rows(
+    let mut page = engine::rows(
         &connection,
         &RowQuery {
             database: &database,
@@ -554,9 +674,12 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
             order_by,
             order_dir,
             where_sql: &where_sql,
+            filters: &filters_value,
         },
     )
     .await?;
+    decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     let truncated = page.rows.len() as i64 > limit;
     let rows: Vec<Vec<Value>> = page.rows.into_iter().take(limit as usize).collect();
     let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
@@ -574,10 +697,68 @@ async fn table_export(State(app): State<App>, Json(body): Json<Value>) -> Api<Va
     })))
 }
 
+#[derive(Deserialize)]
+struct TableCsvQuery {
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    table: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `GET /connections/{id}/table/csv` — the older download route, kept for clients that predate
+/// `POST /table/export`. Same JSON shape as Python: the CSV text, a filename, a row count and the truncation flag.
+async fn table_csv(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(query): Query<TableCsvQuery>,
+) -> Api<Value> {
+    let schema = query.schema.trim().to_string();
+    let table = query.table.trim().to_string();
+    if schema.is_empty() || table.is_empty() {
+        return Err(bad_request("schema and table are required"));
+    }
+    let connection = connectable(&app, &id).await?;
+    let database = database_of(&connection, &query.database);
+    let cap = query.limit.unwrap_or(50_000).clamp(1, 200_000);
+    let mut page = engine::rows(
+        &connection,
+        &RowQuery {
+            database: &database,
+            schema: &schema,
+            table: &table,
+            limit: cap + 1,
+            offset: 0,
+            order_by: "",
+            order_dir: "ASC",
+            where_sql: "",
+            filters: &[],
+        },
+    )
+    .await?;
+    timezone::apply(&connection, &mut page);
+    let truncated = page.rows.len() as i64 > cap;
+    let rows: Vec<Vec<Value>> = page.rows.into_iter().take(cap as usize).collect();
+    let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
+    Ok(Json(json!({
+        "csv": transfer::to_csv(&names, &rows),
+        "filename": format!("{schema}.{table}.csv"),
+        "rows": rows.len(),
+        "truncated": truncated,
+    })))
+}
+
 // --------------------------------------------------------------------------- the AI agent
 
 async fn ai_agent(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
     Ok(Json(agent::run(&app.store, &app.store.data_dir(), &body, 6).await?))
+}
+
+async fn ai_setup(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    Ok(Json(ai::setup(&app.store, &app.store.data_dir(), &body).await?))
 }
 
 async fn ai_catalog(State(app): State<App>) -> Api<Value> {
@@ -690,6 +871,106 @@ async fn connection_wp_info(State(app): State<App>, Path(id): Path<String>, Quer
 async fn connection_redis_value(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
     let connection = connectable(&app, &id).await?;
     Ok(Json(panels::redis_value(&connection, &query.key).await?))
+}
+
+#[derive(Deserialize)]
+struct RedisCommandBody {
+    connection_id: String,
+    #[serde(default)]
+    database: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    limit: Option<i64>,
+    /// The window's console runs reads through here; a write must come back with this false and go through the
+    /// approval path, exactly as the Python route did.
+    #[serde(default)]
+    readonly: bool,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    approval_id: String,
+    #[serde(default)]
+    approval: Option<String>,
+}
+
+/// `POST /redis/command` — the older Redis console route, kept beside `POST /query`.
+async fn redis_command(State(app): State<App>, Json(body): Json<RedisCommandBody>) -> Api<Value> {
+    let mut connection = connectable(&app, &body.connection_id).await?;
+    let command = body.command.trim().to_string();
+    if command.is_empty() {
+        return Err(bad_request(if body.readonly {
+            "enter a Redis command, e.g. GET user:1"
+        } else {
+            "command is required"
+        }));
+    }
+    if engine::family(&connection.kind) != "redis" {
+        return Err(bad_request("this route runs Redis commands; pick a Redis connection"));
+    }
+    connection.redis_db = nosql::redis_kind::db_index(connection.redis_db, &body.database);
+    let (name, preview) = nosql::redis_kind::preview(&command)?;
+    let started = Instant::now();
+
+    if body.readonly {
+        if !nosql::redis_kind::READ_COMMANDS.contains(&name.as_str()) {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                format!("read-only connection: {name} is not a read command"),
+            ));
+        }
+        let mut read = connection.clone();
+        read.readonly = true;
+        let cap = body.limit.unwrap_or(500).clamp(1, engine::MAX_ROWS);
+        let page = engine::run(&read, &read.dbname, &preview, cap).await?;
+        return Ok(Json(json!({
+            "columns": page.columns,
+            "rows": page.rows,
+            "truncated": page.truncated,
+            "command": name,
+            "readonly": true,
+            "duration_ms": started.elapsed().as_millis() as u64,
+        })));
+    }
+
+    if connection.readonly {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this connection is read-only; turn off read-only in its settings".to_string(),
+        ));
+    }
+    if body.preview {
+        return Ok(Json(json!({ "ok": true, "preview": true, "sql": preview })));
+    }
+    let approval = if body.approval_id.trim().is_empty() {
+        body.approval.clone().unwrap_or_default()
+    } else {
+        body.approval_id.clone()
+    };
+    let data_dir = app.store.data_dir();
+    mutate::require_approval(&connection, &json!({ "approval_id": approval }), &preview, &data_dir)?;
+    let audit_path = data_dir.join("audit.log");
+    let page = match engine::run(&connection, &connection.dbname, &preview, 200).await {
+        Ok(page) => page,
+        Err(error) => {
+            let _ = approvals::audit(
+                &audit_path,
+                approvals::audit_entry(&connection.id, &preview, "redis-failed", None, &error.1),
+            );
+            return Err(error);
+        }
+    };
+    let rows: Vec<Vec<Value>> = page.rows.into_iter().take(200).collect();
+    let _ = approvals::audit(
+        &audit_path,
+        approvals::audit_entry(&connection.id, &preview, "redis", Some(rows.len()), ""),
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "sql": preview,
+        "result": rows,
+        "columns": page.columns,
+    })))
 }
 
 /// The audit trail the window shows: what was written, when, and whether it failed.
@@ -1173,6 +1454,112 @@ async fn ai_ask(State(app): State<App>, Json(body): Json<AiAskBody>) -> Api<Valu
 
 
 
+/// `POST /ai/ask` — the pre-`/ai/sql` planner, which also runs the statement it proposed. Kept for older
+/// clients; `/ai/sql` is the planner-only route the window uses.
+async fn ai_ask_legacy(State(app): State<App>, Json(body): Json<Value>) -> Api<Value> {
+    let question = body
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(2000)
+        .collect::<String>();
+    if question.is_empty() {
+        return Err(bad_request("question is required"));
+    }
+    let connection_id = body.get("connection_id").and_then(Value::as_str).unwrap_or("");
+    let connection = connectable(&app, connection_id).await?;
+    if matches!(connection.kind.as_str(), "mcp" | "http") {
+        return Err(bad_request(
+            "AI queries work on PostgreSQL, MySQL/MariaDB, ClickHouse and SQLite connections",
+        ));
+    }
+    let database = database_of(&connection, body.get("database").and_then(Value::as_str).unwrap_or(""));
+    let schema = body.get("schema").and_then(Value::as_str).unwrap_or("");
+    let table = body.get("table").and_then(Value::as_str).unwrap_or("");
+
+    // The context is built here, from the connection: the model sees table and column names, never rows.
+    let lowered = question.to_ascii_lowercase();
+    let mut focus: Vec<String> = Vec::new();
+    if !table.is_empty() {
+        focus.push(if schema.is_empty() { table.to_string() } else { format!("{schema}.{table}") });
+    }
+    if let Ok(tree) = engine::tree(&connection, &database).await {
+        for node in tree {
+            if focus.len() >= 3 {
+                break;
+            }
+            let name = node.name.to_ascii_lowercase();
+            let stem = name.strip_suffix('s').unwrap_or(&name);
+            if lowered.contains(&name) || lowered.split(|c: char| !c.is_ascii_alphanumeric()).any(|token| token == stem) {
+                let wanted = format!("{}.{}", node.schema, node.name);
+                if !focus.contains(&wanted) {
+                    focus.push(wanted);
+                }
+            }
+        }
+    }
+    let context = agent::describe(&connection, &focus).await;
+    let dialect = connection.kind.clone();
+    let (system, user) = ai::prompt(&question, &context, &dialect);
+    let settings = ai::load(&app.store.data_dir());
+    let token = ai::key(&app.store, &settings)?;
+    let completion = ai::complete(&settings, &token, &system, &user, std::time::Duration::from_secs(90)).await?;
+    let parsed = ai::extract_json(&completion.text)?;
+    let mut sql = parsed.get("sql").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let explanation = parsed
+        .get("explanation")
+        .or_else(|| parsed.get("answer"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(1000)
+        .collect::<String>();
+    if sql.is_empty() {
+        return Ok(Json(json!({ "sql": "", "explanation": explanation })));
+    }
+    sql = agent::check_read(&sql).map_err(bad_request)?;
+    if body.get("execute").and_then(Value::as_bool) == Some(false) {
+        return Ok(Json(json!({ "sql": sql, "explanation": explanation })));
+    }
+    let mut readonly = connection.clone();
+    readonly.readonly = true;
+    let mut retried = false;
+    let started = Instant::now();
+    let page = match engine::run(&readonly, &database, &sql, 500).await {
+        Ok(page) => page,
+        Err(first_error) => {
+            // One retry, with the database's own complaint: the same second chance Python gave it.
+            let previous = sql.clone();
+            let retry_user = format!(
+                "{question}\n\nMy previous SQL was:\n{previous}\n\nThat failed with:\n{}\n\
+                 Return a corrected JSON object using only the listed tables and columns.",
+                first_error.1.chars().take(1200).collect::<String>()
+            );
+            let retry = ai::complete(&settings, &token, &system, &retry_user, std::time::Duration::from_secs(90)).await?;
+            let parsed = ai::extract_json(&retry.text)?;
+            let retry_sql = parsed.get("sql").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if retry_sql.is_empty() {
+                return Err(first_error);
+            }
+            sql = agent::check_read(&retry_sql).map_err(bad_request)?;
+            retried = true;
+            engine::run(&readonly, &database, &sql, 500).await?
+        }
+    };
+    Ok(Json(json!({
+        "sql": sql,
+        "explanation": explanation,
+        "retried": retried,
+        "columns": page.columns,
+        "rows": page.rows,
+        "truncated": page.truncated,
+        "duration_ms": started.elapsed().as_millis() as u64,
+    })))
+}
+
 #[derive(Deserialize)]
 struct TunnelBody {
     connection_id: String,
@@ -1180,6 +1567,12 @@ struct TunnelBody {
 
 /// Open the tunnel a connection names: its custom command when set, otherwise its SSH bastion.
 async fn open_connection_tunnel(connection: &Connection) -> Result<tunnel::Running, ApiError> {
+    if server_mode::server_mode() && !server_mode::tunnels_allowed() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "SSH tunnels and custom tunnel commands are disabled on this server".to_string(),
+        ));
+    }
     if !connection.tunnel_command.trim().is_empty() {
         return tunnel::command(connection).await;
     }
@@ -1189,15 +1582,21 @@ async fn open_connection_tunnel(connection: &Connection) -> Result<tunnel::Runni
             connection.name
         )));
     }
-    tunnel::open(tunnel::Bastion {
+    let bastion = tunnel::Bastion {
         host: connection.ssh_host.clone(),
         port: if connection.ssh_port == 0 { 22 } else { connection.ssh_port },
         user: connection.ssh_user.clone(),
         password: connection.ssh_password.clone().unwrap_or_default(),
+        key_path: connection.ssh_key.clone(),
+        key_passphrase: connection.ssh_key_passphrase.clone().unwrap_or_default(),
         target_host: connection.host.clone(),
         target_port: connection.port.clamp(1, 65_535) as u16,
-    })
-    .await
+    };
+    if bastion.key_path.trim().is_empty() && bastion.password.is_empty() {
+        tunnel::ssh_cli(&bastion).await
+    } else {
+        tunnel::open(bastion).await
+    }
 }
 
 /// `POST /api/tunnel` — open the forward for a connection and remember it. Later calls for that connection are
@@ -1221,31 +1620,51 @@ async fn open_tunnel(State(app): State<App>, Json(body): Json<TunnelBody>) -> Ap
 /// each start an SSM session for the same connection.
 static TUNNEL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A registered tunnel is only reusable while something is still listening. An SSM session can end, a command
+/// can exit, or the port can be taken by a manual forward; without this check the app would keep a dead entry
+/// and never run the command again until it restarted.
+async fn live_tunnel(app: &App, id: &str, connection: &Connection) -> Option<(u16, bool)> {
+    let (port, via_loopback) = {
+        let tunnels = app.tunnels.lock().await;
+        tunnels.get(id).map(|running| (running.port, running.via_loopback))?
+    };
+    let host = if via_loopback || connection.host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        connection.host.trim()
+    };
+    if tunnel::reachable_at(host, port).await {
+        Some((port, via_loopback))
+    } else {
+        app.tunnels.lock().await.remove(id);
+        None
+    }
+}
+
 async fn with_tunnel(app: &App, id: &str, mut connection: Connection) -> Result<Connection, ApiError> {
     if matches!(connection.kind.as_str(), "mcp" | "http" | "sqlite" | "duckdb")
         || (connection.ssh_host.trim().is_empty() && connection.tunnel_command.trim().is_empty())
     {
         return Ok(connection);
     }
-    let current = {
-        let tunnels = app.tunnels.lock().await;
-        tunnels.get(id).map(|running| (running.port, running.via_loopback))
-    };
-    let (port, via_loopback) = match current {
+    if server_mode::server_mode() && !server_mode::tunnels_allowed() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "SSH tunnels and custom tunnel commands are disabled on this server".to_string(),
+        ));
+    }
+    let (port, via_loopback) = match live_tunnel(app, id, &connection).await {
         Some(info) => info,
         None => {
             let _guard = TUNNEL_LOCK.lock().await;
-            let current = {
-                let tunnels = app.tunnels.lock().await;
-                tunnels.get(id).map(|running| (running.port, running.via_loopback))
-            };
-            if let Some(info) = current {
-                info
-            } else {
-                let running = open_connection_tunnel(&connection).await?;
-                let info = (running.port, running.via_loopback);
-                app.tunnels.lock().await.insert(id.to_string(), running);
-                info
+            match live_tunnel(app, id, &connection).await {
+                Some(info) => info,
+                None => {
+                    let running = open_connection_tunnel(&connection).await?;
+                    let info = (running.port, running.via_loopback);
+                    app.tunnels.lock().await.insert(id.to_string(), running);
+                    info
+                }
             }
         }
     };
@@ -1259,6 +1678,9 @@ async fn with_tunnel(app: &App, id: &str, mut connection: Connection) -> Result<
 /// The connection as it should be reached right now: through the forward when one is open.
 async fn connectable(app: &App, id: &str) -> Result<Connection, ApiError> {
     let mut connection = app.store.connection(id).map_err(internal)?;
+    if let Some((status, detail)) = server_mode::stored_connection_violation(&connection) {
+        return Err(ApiError(status, detail));
+    }
     // An MCP access token expires (usually after an hour), and `Store::connection` is synchronous, so it only
     // hands back a still-valid one. Resolving it here — on the request path, where awaiting is allowed — is what
     // makes "Authorize once — tokens refresh automatically" true. Without this the expired token was dropped,
@@ -1390,7 +1812,7 @@ async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer:
     let connection = connectable(app, &query.connection_id).await?;
     let database = database_of(&connection, &query.database);
     let limit = query.limit.unwrap_or(10_000).clamp(1, 1_000_000);
-    let page = if query.sql.trim().is_empty() {
+    let mut page = if query.sql.trim().is_empty() {
         if query.table.is_empty() {
             return Err(bad_request("either sql or table is required"));
         }
@@ -1406,12 +1828,15 @@ async fn export_body(app: &App, query: ExportQuery) -> Result<(String, transfer:
                 order_by: "",
                 order_dir: "",
                 where_sql: "",
+                filters: &[],
             },
         )
         .await?
     } else {
         engine::run(&connection, &database, query.sql.trim(), limit).await?
     };
+    decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     let names: Vec<String> = page.columns.iter().map(|column| column.name.clone()).collect();
     let body = match format {
         transfer::Format::Csv => transfer::to_csv(&names, &page.rows),
@@ -1542,7 +1967,9 @@ async fn run_query(State(app): State<App>, Json(body): Json<QueryBody>) -> Api<V
     let database = database_of(&connection, &body.database);
     let limit = body.limit.unwrap_or(1000).clamp(1, engine::MAX_ROWS);
     let started = Instant::now();
-    let page = engine::run(&connection, &database, &sql, limit).await?;
+    let mut page = engine::run(&connection, &database, &sql, limit).await?;
+    decrypt::apply(&connection, &mut page);
+    timezone::apply(&connection, &mut page);
     let elapsed = started.elapsed().as_millis() as u64;
     // the history panel is built from what was actually run, not from what was typed and abandoned
     let _ = state::push_history(
@@ -1642,7 +2069,14 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/save", post(connection_save))
         .route("/api/connections/{id}", delete(connection_delete))
         .route("/api/connections/{id}/password", post(connection_password))
+        .route("/api/connections/{id}/clone", post(connection_clone))
+        .route("/api/connections/export", post(bundle_export))
+        .route("/api/connections/import", post(bundle_import))
+        .route("/api/backup/export", post(backup_export))
+        .route("/api/backup/import", post(backup_import))
+        .route("/api/ssh/config", get(ssh_config_hosts))
         .route("/api/connections/test", post(connection_test))
+        .route("/api/connections/databases", post(connection_databases_draft))
         .route("/api/connections/{id}/databases", get(connection_databases))
         .route("/api/connections/{id}/activity", get(connection_activity))
         .route("/api/connections/{id}/ddl", get(connection_ddl))
@@ -1651,6 +2085,10 @@ fn api_routes(app: App) -> Router {
         .route("/api/connections/{id}/functions", get(connection_functions))
         .route("/api/connections/{id}/wp-info", get(connection_wp_info))
         .route("/api/connections/{id}/redis/value", get(connection_redis_value))
+        .route("/api/redis/command", post(redis_command))
+        .route("/api/connections/{id}/table/csv", get(table_csv))
+        .route("/api/ai/setup", post(ai_setup))
+        .route("/api/ai/ask", post(ai_ask_legacy))
         .route("/api/ai/complete", post(ai_complete))
         .route("/api/ai/agent", post(ai_agent))
         .route("/api/table/export", post(table_export))
@@ -1778,6 +2216,35 @@ async fn main() {
         tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         gate: server_mode::ServerMode::new(),
     };
+    // A custom tunnel is a child process. Tauri stops the sidecar with SIGTERM on quit; without this the SSM
+    // session outlives the app. Kill what we started, then let the process exit normally.
+    let shutdown = app.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut term = signal(SignalKind::terminate()).ok();
+            let mut int = signal(SignalKind::interrupt()).ok();
+            tokio::select! {
+                _ = async {
+                    if let Some(signal) = term.as_mut() { signal.recv().await; } else { std::future::pending::<()>().await; }
+                } => {}
+                _ = async {
+                    if let Some(signal) = int.as_mut() { signal.recv().await; } else { std::future::pending::<()>().await; }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        let mut tunnels = shutdown.tunnels.lock().await;
+        for running in tunnels.values_mut() {
+            if let Some(child) = running.child.as_mut() {
+                let _ = child.kill().await;
+            }
+        }
+    });
     let router = router(app);
     let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
     let address = std::net::SocketAddr::from((ip, port));
@@ -1788,7 +2255,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    if let Err(error) = axum::serve(listener, router).await {
+    if let Err(error) = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    {
         eprintln!("dbdesk-sidecar: {error}");
     }
 }

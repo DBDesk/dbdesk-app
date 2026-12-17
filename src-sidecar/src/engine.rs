@@ -52,8 +52,9 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
         "influxdb3" => rest_http::influx::tree(&rest(connection)?).await,
         "libsql" => rest_http::libsql::tree(&rest(connection)?).await,
         "mongodb" => {
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::tree(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -108,8 +109,9 @@ pub async fn columns(
         "influxdb3" => rest_http::influx::columns(&rest(connection)?, schema, table).await,
         "libsql" => rest_http::libsql::columns(&rest(connection)?, table).await,
         "mongodb" => {
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::columns(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -173,6 +175,8 @@ pub struct RowQuery<'a> {
     pub order_dir: &'a str,
     /// The grid's filters, already rendered for this dialect (empty means no WHERE).
     pub where_sql: &'a str,
+    /// The same filters in their original form, for engines that do not speak SQL.
+    pub filters: &'a [Value],
 }
 
 pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
@@ -184,18 +188,26 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         "duckdb" => duckdb_kind::rows(connection, query),
         "mssql" => mssql::rows(connection, query).await,
         "elasticsearch" => {
-            rest_http::elasticsearch::rows(&rest(connection)?, query.table, query.limit, query.offset).await
+            let filter = query
+                .filters
+                .iter()
+                .find_map(|item| item.get("raw").and_then(Value::as_str))
+                .unwrap_or("");
+            rest_http::elasticsearch::rows(&rest(connection)?, query.table, filter, query.limit, query.offset).await
         }
         "influxdb3" => rest_http::influx::rows(&rest(connection)?, query).await,
         "libsql" => rest_http::libsql::rows(&rest(connection)?, query).await,
         "mongodb" => {
+            let filter = crate::filters::mongo_filter(query.filters)?;
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::rows(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
                 &connection.dbname,
                 query.table,
+                &filter,
                 query.limit,
                 query.offset,
                 20,
@@ -229,11 +241,18 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
             .await
         }
         "redis" => {
+            let pattern = crate::filters::redis_pattern(query.filters);
+            let schema = if query.schema.trim().is_empty() {
+                format!("db{}", connection.redis_db)
+            } else {
+                query.schema.to_string()
+            };
             nosql::redis_kind::rows(
                 &connection.host,
                 connection.port,
                 connection.password.clone().unwrap_or_default().as_str(),
-                query.schema,
+                &schema,
+                &pattern,
                 query.limit,
                 query.offset,
                 20,
@@ -273,8 +292,9 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
         "influxdb3" => rest_http::influx::query(&rest(connection)?, sql, limit).await,
         "libsql" => rest_http::libsql::query(&rest(connection)?, sql, limit).await,
         "mongodb" => {
+            let uri = nosql::mongo::uri_for(connection);
             nosql::mongo::query(
-                &connection.host,
+                &uri,
                 connection.port,
                 &connection.user,
                 connection.password.clone().unwrap_or_default().as_str(),
@@ -312,6 +332,7 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
                 &connection.host,
                 connection.port,
                 connection.password.clone().unwrap_or_default().as_str(),
+                connection.redis_db,
                 sql,
                 limit,
                 connection.readonly,
@@ -419,20 +440,38 @@ async fn gateway_run(
         }
         Some(parsed)
     };
+    let http_headers = if connection.kind == "http" {
+        crate::gateway::header_pairs(&connection.http_headers)
+    } else {
+        Vec::new()
+    };
+    let method = if connection.kind == "http" && connection.http_method.eq_ignore_ascii_case("get") {
+        "GET"
+    } else {
+        "POST"
+    };
+    let body_mode = if connection.kind == "http" { connection.http_body_mode.as_str() } else { "json" };
+    let timeout = if connection.kind == "http" {
+        std::time::Duration::from_secs(connection.http_timeout.clamp(5, 120) as u64)
+    } else {
+        std::time::Duration::from_secs(60)
+    };
     let gateway = crate::gateway::Gateway {
         url,
         tool: if connection.mcp_tool.trim().is_empty() { "query" } else { &connection.mcp_tool },
         sql_argument: if connection.kind == "mcp" {
             if connection.mcp_sql_arg.trim().is_empty() { "sql" } else { &connection.mcp_sql_arg }
-        } else if connection.http_sql_arg.trim().is_empty() {
+        } else if connection.http_sql_field.trim().is_empty() {
             "sql"
         } else {
-            &connection.http_sql_arg
+            &connection.http_sql_field
         },
         extra: extra.as_ref(),
         token: connection.token.as_deref(),
-        headers: &[],
-        timeout: std::time::Duration::from_secs(60),
+        headers: &http_headers,
+        method,
+        body_mode,
+        timeout,
     };
     let value = if connection.kind == "mcp" {
         crate::gateway::mcp_query(&gateway, sql).await?
@@ -796,6 +835,12 @@ pub mod mssql {
         ));
         // a self-signed certificate on a LAN server is the normal case; the connection is still encrypted
         config.trust_cert();
+        match connection.encryption.to_ascii_lowercase().as_str() {
+            "off" => config.encryption(tiberius::EncryptionLevel::NotSupported),
+            "request" => config.encryption(tiberius::EncryptionLevel::On),
+            "require" => config.encryption(tiberius::EncryptionLevel::Required),
+            _ => {}
+        }
         if !connection.database.is_empty() {
             config.database(&connection.database);
         }

@@ -157,8 +157,18 @@ pub mod elasticsearch {
         Ok(columns)
     }
 
-    pub async fn rows(rest: &Rest<'_>, index: &str, limit: i64, offset: i64) -> Result<Page, ApiError> {
-        let body = json!({ "size": limit + 1, "from": offset, "query": { "match_all": {} } });
+    pub async fn rows(rest: &Rest<'_>, index: &str, filter: &str, limit: i64, offset: i64) -> Result<Page, ApiError> {
+        let search = if filter.trim().is_empty() {
+            json!({ "match_all": {} })
+        } else {
+            let parsed: Value = serde_json::from_str(filter)
+                .map_err(|_| bad_request("an Elasticsearch filter must be a JSON query object"))?;
+            if !parsed.is_object() {
+                return Err(bad_request("an Elasticsearch filter must be a JSON query object"));
+            }
+            parsed
+        };
+        let body = json!({ "size": limit + 1, "from": offset, "query": search });
         let answer = rest
             .call(reqwest::Method::POST, &format!("/{}/_search", url_escape(index)), Some(body))
             .await?;

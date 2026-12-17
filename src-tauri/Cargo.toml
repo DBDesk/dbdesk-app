@@ -1,16 +1,17 @@
 [package]
 name = "dbdesk"
-version = "0.17.8"
+version = "0.17.22"
 description = "DB Desk standalone desktop shell"
 edition = "2021"
 rust-version = "1.90"
 
 [build-dependencies]
-tauri-build = { version = "=2.8.0", features = [] }
+tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
 tauri = { version = "=2.13.0", features = [] }
 tauri-plugin-notification = "=2.8.1"
+tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-opener = "=2.7.3"
 tauri-plugin-updater = "=2.14.1"
 tauri-plugin-process = "=2.4.0"

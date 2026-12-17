@@ -21,4 +21,4 @@ Read-only by default; writes need an explicit toggle, and production connections
 ## Machine-readable
 - [llms-full.txt](https://dbdesk.app/llms-full.txt): every docs page in full.
 - [sitemap.xml](https://dbdesk.app/sitemap.xml): all pages.
-- [Source](https://github.com/wzul/dbdesk-app): MIT, public, including the release pipeline and its signing steps.
+- [Source](https://github.com/DBDesk/dbdesk-app): MIT, public, including the release pipeline and its signing steps.

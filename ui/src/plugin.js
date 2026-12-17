@@ -20,6 +20,8 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { clearConnectFailed, markConnectFailed } from './connect-failures.js'
+
 // Where a connection *is*, as one line of text. Same rule as ui/src/connection-target.js, which the standalone
 // launcher imports; it is repeated here because this file is copied verbatim into the Hermes plugin and may only
 // import the SDK. `tests/test_connection_target.py` runs both copies against the same cases and fails if they
@@ -45,7 +47,8 @@ function dbdTarget(connection) {
   if (DBD_FILE_KINDS.indexOf(kind) !== -1) return dbdText(connection.dbname)
   if (kind === 'mcp') {
     const server = dbdText(connection.mcp_server) || dbdText(connection.mcp_url)
-    return server ? `MCP \u00b7 ${server}` : 'MCP'
+    // just the server: the caller already prints the kind, and prefixing it here read "MCP \u00b7 MCP \u00b7 https://..."
+    return server || 'MCP'
   }
   if (DBD_URL_KINDS.indexOf(kind) !== -1) {
     const url = dbdText(connection.http_url) || dbdText(connection.host)
@@ -168,6 +171,50 @@ function tabForStorage(tab) {
   return { ...rest, query: null }
 }
 
+// Closing a tab is not the same as forgetting it. A table tab that carried a live filter is kept here, out of
+// the tab strip, so clicking the table again reopens with the same filter. An explicit Clear disables the
+// filters, which makes the state nothing worth remembering; closing afterwards forgets the entry.
+const REMEMBERED_KEEP = 24
+
+function filterHasContent(filter) {
+  if (!filter) return false
+  if (filter.mode === 'raw') return String(filter.raw || '').trim() !== ''
+  return (
+    ['isnull', 'notnull'].includes(filter.op) ||
+    String(filter.value === null || filter.value === undefined ? '' : filter.value) !== ''
+  )
+}
+
+function tabStateIsWorthRemembering(state) {
+  return Boolean(
+    state && Array.isArray(state.filters) && state.filters.some((filter) => filter.enabled !== false && filterHasContent(filter))
+  )
+}
+
+function rememberedTabState(connectionId, database, tabId) {
+  if (!connectionId || !tabId) return null
+  const scope = readTabStore()[tabScopeKey(connectionId, database)]
+  const entry = scope && scope.remembered && scope.remembered[tabId]
+  return entry && entry.state && tabStateIsWorthRemembering(entry.state) ? entry.state : null
+}
+
+function rememberClosedTab(connectionId, database, tabId, state) {
+  if (!connectionId || !tabId) return
+  const store = readTabStore()
+  const key = tabScopeKey(connectionId, database)
+  const scope = store[key] && typeof store[key] === 'object' ? store[key] : { tabs: [] }
+  const remembered =
+    scope.remembered && typeof scope.remembered === 'object' ? scope.remembered : {}
+  delete remembered[tabId]
+  if (tabStateIsWorthRemembering(state)) {
+    // Re-insert last: the newest entries are the ones the cap keeps.
+    remembered[tabId] = { state, savedAt: Date.now() }
+  }
+  scope.remembered = Object.fromEntries(Object.entries(remembered).slice(-REMEMBERED_KEEP))
+  store[key] = scope
+  writeTabStore(store)
+}
+
 let rest = null
 
 // The window's memory (zoom, last connection, open tabs) is owned by the shell, which persists it in the
@@ -197,8 +244,8 @@ const uiStore = {
     }
   }
 }
-const uiGet = (key) => uiStore.get(key)
-const uiSet = (key, value) => uiStore.set(key, value)
+export const uiGet = (key) => uiStore.get(key)
+export const uiSet = (key, value) => uiStore.set(key, value)
 
 
 // Was the app waiting on something? Answered by a counter around every request to the sidecar, not by
@@ -929,6 +976,8 @@ function filterOperatorOptions(type) {
     ['lt', '<'],
     ['gte', '\u2265'],
     ['lte', '\u2264'],
+    ['in', 'in'],
+    ['notin', 'not in'],
     ['isnull', 'is null'],
     ['notnull', 'is not null']
   ]
@@ -4982,7 +5031,110 @@ function TablePlusImport({ onClose, onImported, onDone }) {
   })
 }
 
-function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported }) {
+// macOS text substitution turns `"` into `“`/`”` in ordinary text fields. A tunnel command is JSON inside a
+// shell command, and a smart quote makes the JSON invalid (`Invalid JSON: Unterminated string`). These fields
+// accept code, so their punctuation is straightened as it is typed or pasted; the attributes on the controls
+// also ask the webview not to substitute in the first place.
+// The IANA list is in the browser, so there is no second copy to drift. Older WebKit without
+// `Intl.supportedValuesOf` gets the common zones rather than a free-text box.
+const TIMEZONES = (() => {
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.supportedValuesOf === 'function') {
+      const zones = Intl.supportedValuesOf('timeZone').filter((zone) => zone !== 'UTC')
+      return ['UTC', ...zones]
+    }
+  } catch {
+    /* fall through */
+  }
+  return [
+    'UTC',
+    'Asia/Kuala_Lumpur',
+    'Asia/Singapore',
+    'Asia/Jakarta',
+    'Asia/Bangkok',
+    'Asia/Manila',
+    'Asia/Hong_Kong',
+    'Asia/Tokyo',
+    'Asia/Shanghai',
+    'Asia/Kolkata',
+    'Asia/Dubai',
+    'Australia/Sydney',
+    'Europe/London',
+    'Europe/Berlin',
+    'America/New_York',
+    'America/Chicago',
+    'America/Denver',
+    'America/Los_Angeles'
+  ]
+})()
+
+const CODE_FIELDS = new Set([
+  'tunnel_command',
+  'tunnel_env',
+  'mcp_extra_args',
+  'http_headers',
+  'ch_headers',
+  'decrypt_columns'
+])
+
+function straightenPunctuation(value) {
+  return String(value)
+    .replace(/[\u2018\u2019\u201a\u201b\u2032]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
+}
+
+/**
+ * The connection form, mounted from the connections list rather than from inside a workspace.
+ *
+ * Same component the workspace uses; what changes is where it is mounted. The list stays behind it, so editing a
+ * connection no longer swaps the page out from under the person doing the editing.
+ */
+export function ConnectionSheet({ connectionId = '', startNew = false, onClose, onSaved }) {
+  const [draft, setDraft] = useState(startNew ? emptyDraft() : null)
+  const [groups, setGroups] = useState([])
+  const [hosts, setHosts] = useState([])
+
+  useEffect(() => {
+    let alive = true
+    rest('/connections')
+      .then((result) => {
+        if (!alive) return
+        const seenGroups = new Set()
+        const seenHosts = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+        for (const connection of result.connections || []) {
+          const group = (connection.group || '').trim()
+          if (group) seenGroups.add(group)
+          const host = (connection.host || '').trim()
+          if (host && !/^https?:\/\//i.test(host)) seenHosts.add(host)
+        }
+        setGroups([...seenGroups].sort((a, b) => a.localeCompare(b)))
+        setHosts([...seenHosts])
+        // There is no single-connection GET to read: the list is the source, and the entry it holds is the draft.
+        if (connectionId) {
+          const found = (result.connections || []).find((item) => item.id === connectionId)
+          if (found) setDraft(found)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [connectionId])
+
+  if (!draft) return null
+  return jsx(ConnectionDrawer, {
+    draft,
+    onDraft: setDraft,
+    onClose,
+    onSaved,
+    onDeleted: onClose,
+    onImported: onSaved,
+    groups,
+    hosts
+  })
+}
+
+function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImported, groups = [], hosts = [] }) {
   const [busy, setBusy] = useState('')
   const [test, setTest] = useState(null)
   const [err, setErr] = useState('')
@@ -4990,6 +5142,16 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   const [revealed, setRevealed] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const revealTimer = useRef(null)
+  const [detect, setDetect] = useState(null)
+  const [detectBusy, setDetectBusy] = useState(false)
+  const [sshHosts, setSshHosts] = useState([])
+  useEffect(() => {
+    // Read once, when the drawer opens: the file rarely changes under a running app, and an empty list simply
+    // means there is no ~/.ssh/config to offer.
+    rest('/ssh/config')
+      .then((result) => setSshHosts(Array.isArray(result.hosts) ? result.hosts : []))
+      .catch(() => setSshHosts([]))
+  }, [])
   const [mcpStatus, setMcpStatus] = useState(null)
   const [mcpBusy, setMcpBusy] = useState(false)
   const [mcpInspect, setMcpInspect] = useState(null)
@@ -5094,7 +5256,8 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
   }
 
   const set = (key) => (event) => {
-    const value = event && event.target ? event.target.value : event
+    const raw = event && event.target ? event.target.value : event
+    const value = CODE_FIELDS.has(key) ? straightenPunctuation(raw) : raw
     onDraft({ ...draft, [key]: value })
   }
 
@@ -5377,11 +5540,24 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
               }),
               jsx(Field, {
                 label: 'Group',
-                hint: 'Optional — groups connections in the sidebar.',
-                children: jsx(Input, {
-                  value: draft.group || '',
-                  placeholder: 'e.g. staging / production',
-                  onChange: set('group')
+                hint: 'Optional — groups connections in the sidebar. Pick one that exists, or type a new name.',
+                children: jsxs('div', {
+                  children: [
+                    jsx(Input, {
+                      key: 'input',
+                      value: draft.group || '',
+                      placeholder: 'e.g. staging / production',
+                      list: 'dbd-group-options',
+                      onChange: set('group')
+                    }),
+                    // A datalist is the honest control here: the browser offers the groups that already exist and
+                    // still lets the field hold anything typed into it, which is how a group gets created.
+                    jsxs('datalist', {
+                      key: 'options',
+                      id: 'dbd-group-options',
+                      children: groups.map((name) => jsx('option', { key: name, value: name }))
+                    })
+                  ]
                 })
               }),
               (draft.kind || 'postgres') === 'http'
@@ -5444,11 +5620,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         children: jsx('textarea', {
                           value: draft.http_headers || '',
                           rows: 4,
+                          autoCorrect: 'off',
+                          autoCapitalize: 'off',
+                          spellCheck: false,
                           placeholder:
                             'CF-Access-Client-Id: xxx.access\nCF-Access-Client-Secret: yyy',
                           className:
                             'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
-                          onChange: (event) => onDraft({ ...draft, http_headers: event.target.value })
+                          onChange: set('http_headers')
                         })
                       }),
                       jsxs('div', {
@@ -5694,7 +5873,23 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         (draft.kind || 'postgres') === 'clickhouse'
                           ? 'Hostname or https:// URL. For Cloudflare use port 443 and SSL require.'
                           : undefined,
-                      children: jsx(Input, { value: draft.host || '', onChange: set('host') })
+                      children: jsxs('div', {
+                        children: [
+                          jsx(Input, {
+                            key: 'input',
+                            value: draft.host || '',
+                            list: 'dbd-host-options',
+                            onChange: set('host')
+                          }),
+                          // localhost, loopback, and the hosts already in use. Free text stays free: a remote host
+                          // is typed, not chosen from a list that cannot know it.
+                          jsxs('datalist', {
+                            key: 'options',
+                            id: 'dbd-host-options',
+                            children: hosts.map((name) => jsx('option', { key: name, value: name }))
+                          })
+                        ]
+                      })
                     }),
               jsxs('div', {
                 className:
@@ -5716,19 +5911,87 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         : (draft.kind || 'postgres') === 'mcp'
                           ? 'Display name only. The chosen tool determines the real database; if the tool needs a database argument, add it to Extra arguments.'
                           : undefined,
-                    children: jsx(Input, {
-                      value: draft.dbname || '',
-                      placeholder:
-                        (draft.kind || 'postgres') === 'sqlite'
-                          ? '/root/data/app.db'
-                          : (draft.kind || 'postgres') === 'mongodb'
-                            ? 'mydb'
-                            : (draft.kind || 'postgres') === 'redis'
-                              ? '0'
-                              : undefined,
-                      onChange: set('dbname')
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx(Input, {
+                          key: 'input',
+                          value: draft.dbname || '',
+                          placeholder:
+                            (draft.kind || 'postgres') === 'sqlite'
+                              ? '/root/data/app.db'
+                              : (draft.kind || 'postgres') === 'mongodb'
+                                ? 'mydb'
+                                : (draft.kind || 'postgres') === 'redis'
+                                  ? '0'
+                                  : undefined,
+                          onChange: set('dbname')
+                        }),
+                        // The server already knows its own databases; asking it beats guessing a name. Disabled for
+                        // the file engines and for anything that has no list to give.
+                        ['sqlite', 'duckdb', 'mcp', 'http', 'redis', 'mongodb'].includes(draft.kind || 'postgres')
+                          ? null
+                          : jsx(Button, {
+                              key: 'detect',
+                              variant: 'outline',
+                              size: 'sm',
+                              title: 'Ask the server which databases exist',
+                              disabled: detectBusy,
+                              onClick: async () => {
+                                setDetectBusy(true)
+                                setDetect(null)
+                                try {
+                                  const result = await rest('/connections/databases', {
+                                    method: 'POST',
+                                    body: { ...draft, dbname: '' }
+                                  })
+                                  const names = Array.isArray(result.databases) ? result.databases : []
+                                  setDetect(
+                                    names.length
+                                      ? names
+                                      : ['(the server returned no databases — check the user’s permissions)']
+                                  )
+                                } catch (problem) {
+                                  setDetect([String(problem.message || problem)])
+                                } finally {
+                                  setDetectBusy(false)
+                                }
+                              },
+                              children: detectBusy ? '…' : 'List'
+                            })
+                      ]
                     })
                   }),
+                  detect
+                    ? jsxs('div', {
+                        key: 'detected',
+                        className: 'col-span-full flex flex-wrap items-center gap-1',
+                        children: [
+                          jsx('span', {
+                            key: 'label',
+                            className: 'text-[11px] text-(--ui-text-meta)',
+                            children: 'Databases:'
+                          }),
+                          ...detect.map((name) =>
+                            jsx(
+                              'button',
+                              {
+                                key: name,
+                                type: 'button',
+                                className:
+                                  'rounded-[3px] border border-(--ui-stroke-secondary) px-1.5 py-0.5 text-[11px] hover:bg-accent',
+                                onClick: () => {
+                                  set('dbname')(name)
+                                  setDetect(null)
+                                },
+                                children: name
+                              },
+                              name
+                            )
+                          )
+                        ]
+                      })
+                    : null,
                   ['sqlite', 'duckdb'].includes(draft.kind || 'postgres')
                     ? null
                     : jsx(Field, {
@@ -5886,6 +6149,9 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         children: jsx('textarea', {
                           value: draft.ch_headers || '',
                           rows: 3,
+                          autoCorrect: 'off',
+                          autoCapitalize: 'off',
+                          spellCheck: false,
                           placeholder:
                             'CF-Access-Client-Id: ...\nCF-Access-Client-Secret: ...',
                           className:
@@ -5942,6 +6208,46 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     className: 'text-[11px] font-medium text-(--ui-text-tertiary)',
                     children: 'SSH tunnel (optional)'
                   }),
+                  sshHosts.length
+                    ? jsxs('div', {
+                        className: 'flex flex-col gap-1',
+                        children: [
+                          jsx('div', {
+                            className: 'text-[11px] text-(--ui-text-meta)',
+                            children: 'From ~/.ssh/config'
+                          }),
+                          jsx('select', {
+                            className:
+                              'h-8 w-full min-w-0 rounded-[3px] border border-(--ui-stroke-secondary) bg-background px-2 text-xs',
+                            value: '',
+                            onChange: (event) => {
+                              const picked = sshHosts.find((host) => host.alias === event.target.value)
+                              if (!picked) return
+                              // russh does not read the config, so the alias is resolved here: hostname, port, user,
+                              // and the key the config names, if any.
+                              onDraft({
+                                ...draft,
+                                ssh_host: picked.host,
+                                ssh_port: picked.port || 22,
+                                ssh_user: picked.user || 'root',
+                                ssh_key: picked.identity_file || draft.ssh_key || ''
+                              })
+                              event.target.value = ''
+                            },
+                            children: [
+                              jsx('option', { key: 'none', value: '', children: 'Pick a host…' }),
+                              ...sshHosts.map((host) =>
+                                jsx('option', {
+                                  key: host.alias,
+                                  value: host.alias,
+                                  children: `${host.alias} — ${host.user}@${host.host}:${host.port}`
+                                })
+                              )
+                            ]
+                          })
+                        ]
+                      })
+                    : null,
                   jsxs('div', {
                     className: 'dbd-grid-2',
                     children: [
@@ -5962,6 +6268,60 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     placeholder: 'root',
                     onChange: set('ssh_user')
                   }),
+                  jsx(Field, {
+                    label: 'SSH password',
+                    hint:
+                      draft.ssh_password_set
+                        ? 'Leave blank to keep the saved password.'
+                        : 'Used when no private key is set.',
+                    children: jsx(Input, {
+                      type: 'password',
+                      value: draft.ssh_password || '',
+                      placeholder: draft.ssh_password_set ? '••••••••' : '',
+                      onChange: set('ssh_password')
+                    })
+                  }),
+                  jsx(Field, {
+                    label: 'SSH private key (optional)',
+                    hint: 'Path to an OpenSSH key; it replaces the password when set. Type it, or pick the file.',
+                    children: jsxs('div', {
+                      className: 'flex items-center gap-1',
+                      children: [
+                        jsx(Input, {
+                          key: 'path',
+                          value: draft.ssh_key || '',
+                          placeholder: '~/.ssh/id_ed25519',
+                          onChange: set('ssh_key')
+                        }),
+                        // Picking beats typing a path, but only the desktop window can open a native picker; in a
+                        // browser tab the field stays a plain input.
+                        typeof window !== 'undefined' && window.__TAURI_INTERNALS__
+                          ? jsx(Button, {
+                              key: 'pick',
+                              variant: 'outline',
+                              size: 'sm',
+                              title: 'Choose the key file',
+                              onClick: () => pickFilePath('Choose an SSH private key').then((picked) => {
+                                if (picked) set('ssh_key')(picked)
+                              }),
+                              children: jsx(Codicon, { name: 'folder-opened' })
+                            })
+                          : null
+                      ]
+                    })
+                  }),
+                  jsx(Field, {
+                    label: 'SSH key passphrase (optional)',
+                    hint: draft.ssh_key_passphrase_set
+                      ? 'Leave blank to keep the saved passphrase.'
+                      : 'Only needed for an encrypted private key.',
+                    children: jsx(Input, {
+                      type: 'password',
+                      value: draft.ssh_key_passphrase || '',
+                      placeholder: draft.ssh_key_passphrase_set ? '••••••••' : '',
+                      onChange: set('ssh_key_passphrase')
+                    })
+                  }),
                   jsx('div', {
                     className: 'text-[10px] leading-4 text-(--ui-text-tertiary)',
                     children:
@@ -5974,11 +6334,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     children: jsx('textarea', {
                       value: draft.tunnel_command || '',
                       rows: 3,
+                      autoCorrect: 'off',
+                      autoCapitalize: 'off',
+                      spellCheck: false,
                       placeholder:
                         'aws ssm start-session --target i-... --document-name AWS-StartPortForwardingSessionToRemoteHost ...',
                       className:
                         'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
-                      onChange: (event) => onDraft({ ...draft, tunnel_command: event.target.value })
+                      onChange: set('tunnel_command')
                     })
                   }),
                   jsx(Field, {
@@ -5987,11 +6350,14 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                     children: jsx('textarea', {
                       value: draft.tunnel_env || '',
                       rows: 3,
+                      autoCorrect: 'off',
+                      autoCapitalize: 'off',
+                      spellCheck: false,
                       placeholder:
                         'AWS_PROFILE=default\nAWS_REGION=ap-southeast-1',
                       className:
                         'w-full rounded-[3px] border border-(--ui-stroke-secondary) bg-background p-2 font-mono text-[11px] outline-none focus:border-primary/60',
-                      onChange: (event) => onDraft({ ...draft, tunnel_env: event.target.value })
+                      onChange: set('tunnel_env')
                     })
                   }),
                   jsx(Field, {
@@ -6098,24 +6464,35 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                           jsx(Field, {
                             key: 'display',
                             label: 'Display timezone',
-                            hint: 'IANA name. Empty shows raw database values.',
+                            hint: 'Type to search an IANA zone. Empty shows raw database values.',
                             children: jsx(Input, {
                               value: draft.display_tz || '',
                               placeholder: 'Asia/Kuala_Lumpur',
+                              list: 'dbdesk-timezones',
+                              autoComplete: 'off',
+                              spellCheck: false,
                               onChange: set('display_tz')
                             })
                           }),
                           jsx(Field, {
                             key: 'storage',
                             label: 'Naive timestamps stored in',
-                            hint: 'UTC by default.',
+                            hint: 'Type to search. UTC by default.',
                             children: jsx(Input, {
                               value: draft.storage_tz || '',
                               placeholder: 'UTC',
+                              list: 'dbdesk-timezones',
+                              autoComplete: 'off',
+                              spellCheck: false,
                               onChange: set('storage_tz')
                             })
                           })
                         ]
+                      }),
+                      jsx('datalist', {
+                        key: 'timezones',
+                        id: 'dbdesk-timezones',
+                        children: TIMEZONES.map((zone) => jsx('option', { value: zone }, zone))
                       })
                     ]
                   })
@@ -6279,6 +6656,10 @@ function emptyDraft() {
     ssh_user: '',
     ssh_port: 22,
     ssh_key: '',
+    ssh_key_passphrase: '',
+    ssh_key_passphrase_set: false,
+    ssh_password: '',
+    ssh_password_set: false,
     mcp_server: '',
     mcp_tool: 'query',
     mcp_sql_arg: 'sql',
@@ -7275,7 +7656,22 @@ function ViewSwitcher({ tab, onTab, kind }) {
   })
 }
 
-export function DbDesk({ onHome, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
+/**
+ * Ask the desktop shell for a path. The dialog plugin is desktop-only: in a browser tab there is no native picker
+ * and no absolute path to give the engine, so the caller keeps its plain text field and this resolves to ''.
+ */
+async function pickFilePath(title) {
+  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return ''
+  try {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const picked = await open({ multiple: false, directory: false, title })
+    return typeof picked === 'string' ? picked : ''
+  } catch {
+    return ''
+  }
+}
+
+export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, editConnectionId = '', initialDraft = null, onSettings } = {}) {
   const [connections, setConnections] = useState([])
   const [loaded, setLoaded] = useState(false)
   // An edit is not an open: when the workspace was entered to edit one connection, it must not also restore
@@ -7545,10 +7941,22 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     setErr('')
     call(`/connections/${activeId}/tree?database=${encodeURIComponent(activeDb)}`)
       .then((result) => {
-        if (!cancelled) setTree(result.schemas || [])
+        if (cancelled) return
+        setTree(result.schemas || [])
+        // it opened, so the marker on the card is no longer true
+        clearConnectFailed(activeId)
       })
       .catch((error) => {
-        if (!cancelled) setErr(errText(error))
+        if (cancelled) return
+        const message = errText(error)
+        setErr(message)
+        // Nothing has been loaded for this connection yet, so the workspace has nothing to offer: an empty
+        // sidebar and a red line. Hand it to the list, which can show why — staying here is nobody's idea of a
+        // connection. A failure *after* data is on screen keeps the person where their tabs are.
+        if (!tree.length) {
+          markConnectFailed(activeId, message)
+          onConnectFailed?.(activeId, message)
+        }
       })
       .finally(() => {
         if (!cancelled) setTreeLoading(false)
@@ -8154,7 +8562,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   }
 
   const openCellMenu = (rowIndex, columnIndex, value, rect) => {
-    const column = data && data.columns[columnIndex]
+    // The grid's index is the *display* order (column order + hidden columns), not the payload's order.
+    const column =
+      (orderedColumns && orderedColumns[columnIndex]) ||
+      (data && data.columns[columnIndex])
     if (!column) return
     setCellMenu({
       rowIndex,
@@ -8191,19 +8602,22 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     const existing = next.find((tab) => tab.id === id)
     const currentTab = next.find((tab) => tab.id === activeTabId)
     if (!existing) {
-      const fresh = state || {
+      // A tab closed with a live filter left its state behind: pick the table again and the filter comes back.
+      const remembered = state ? null : rememberedTabState(activeId, activeDb, id)
+      const restored = state || remembered
+      const fresh = restored || {
         filters: [],
         order: { by: '', dir: 'asc' },
         limit: DEFAULT_LIMIT,
         offset: 0,
         hidden: []
       }
-      if (currentTab && currentTab.type !== 'sql' && !currentTab.dirty && !state) {
+      if (currentTab && currentTab.type !== 'sql' && !currentTab.dirty && !restored) {
         next = next.map((tab) =>
           tab.id === activeTabId ? { id, type: 'table', schema, table, state: fresh, dirty: false } : tab
         )
       } else {
-        next = [...next, { id, type: 'table', schema, table, state: fresh, dirty: Boolean(state) }]
+        next = [...next, { id, type: 'table', schema, table, state: fresh, dirty: Boolean(restored) }]
       }
     } else if (state) {
       next = next.map((tab) => (tab.id === id ? { ...tab, state } : tab))
@@ -8278,7 +8692,12 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const closeTab = (id) => {
     const index = tabs.findIndex((tab) => tab.id === id)
     if (index === -1) return
+    const closing = tabs[index]
     const closingActive = id === activeTabId
+    // Closing the tab is not forgetting it: keep the filter it was showing so opening the table again restores it.
+    if (closing.type === 'table') {
+      rememberClosedTab(activeId, activeDb, id, closingActive ? currentViewState() : closing.state)
+    }
     let next = tabs
       .filter((tab) => tab.id !== id)
       .map((tab) => {
@@ -8310,6 +8729,85 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       setSelection(null)
     }
   }
+
+  // Cmd+W closes the active tab, not the window. The macOS menu item emits `dbdesk-close-tab`; the keydown
+  // path is the fallback when the window is not hosted by Tauri. The guard stops a double close if both fire.
+  const closeTabRef = useRef(null)
+  closeTabRef.current = closeTab
+  const activeTabIdRef = useRef(null)
+  activeTabIdRef.current = activeTabId
+  const closeGuard = useRef(false)
+  const tabsRef = useRef([])
+  tabsRef.current = tabs
+  // Moving between tabs from the keyboard, the way every other tabbed thing does it. `Cmd+Shift+[` / `]` is the macOS
+  // convention (they arrive as `{` and `}` when shift is held on a US layout), `Ctrl+Tab` is the Windows and Linux
+  // one, and `Cmd+1…9` jumps straight to a tab with 9 meaning the last. Movement wraps: with three tabs open,
+  // pressing forward at the end is expected to come round rather than dead-end.
+  useEffect(() => {
+    const close = () => {
+      if (closeGuard.current || !activeTabIdRef.current) return
+      closeGuard.current = true
+      setTimeout(() => {
+        closeGuard.current = false
+      }, 100)
+      closeTabRef.current(activeTabIdRef.current)
+    }
+    const step = (delta) => {
+      const list = tabsRef.current
+      if (list.length < 2 || !activeTabIdRef.current) return false
+      const index = list.findIndex((tab) => tab.id === activeTabIdRef.current)
+      if (index === -1) return false
+      const next = (index + delta + list.length) % list.length
+      setActiveTabId(list[next].id)
+      return true
+    }
+    const onKey = (event) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+
+      if (event.key === 'Tab') {
+        if (step(event.shiftKey ? -1 : 1)) event.preventDefault()
+        return
+      }
+
+      if (!event.shiftKey && event.key.toLowerCase() === 'w' && activeTabIdRef.current) {
+        event.preventDefault()
+        close()
+        return
+      }
+
+      const back = event.key === '[' || event.key === '{'
+      const forward = event.key === ']' || event.key === '}'
+      if (event.shiftKey && (back || forward)) {
+        if (step(back ? -1 : 1)) event.preventDefault()
+        return
+      }
+
+      if (!event.shiftKey && /^[1-9]$/.test(event.key)) {
+        const list = tabsRef.current
+        if (!list.length) return
+        const index = event.key === '9' ? list.length - 1 : Number(event.key) - 1
+        if (index >= 0 && index < list.length && list[index].id !== activeTabIdRef.current) {
+          event.preventDefault()
+          setActiveTabId(list[index].id)
+        }
+      }
+    }
+    window.addEventListener('dbdesk-close-tab', close)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('dbdesk-close-tab', close)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
+
+  // The shell needs to know whether anything is open, so the red traffic light can mean "close all connections"
+  // instead of "quit" — see the CloseRequested handler in src-tauri/src/main.rs.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return
+    import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke('dbdesk_set_open_connections', { count: openIds.length }))
+      .catch(() => {})
+  }, [openIds])
 
   const followFk = (fk, value) => {
     openTab(fk.schema, fk.table, {
@@ -8557,7 +9055,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       if (key) setRedisView(String(key))
       return
     }
-    const source = data && data.columns[columnIndex]
+    const source =
+      (orderedColumns && orderedColumns[columnIndex]) ||
+      (data && data.columns[columnIndex])
     const meta = columnsMeta.find((column) => column.name === (source && source.name))
     if (!meta) return
     setEditor({
@@ -8573,7 +9073,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
    *  in a real text field so part of the value can be selected and copied. */
   const openCell = (rowIndex, columnIndex, value, rect, hint) => {
     if (!data || !data.columns) return
-    const source = data.columns[columnIndex]
+    const source =
+      (orderedColumns && orderedColumns[columnIndex]) ||
+      data.columns[columnIndex]
     const meta = columnsMeta.find((column) => column.name === (source && source.name))
     if (!meta) return
     const writable = Boolean(active && !active.readonly && (active.writes_allowed ?? true))
@@ -8971,8 +9473,38 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const filterValid = (filter) =>
     filterHasValue(filter) && filter.enabled !== false
 
-  const addFilterRow = () => {
+  const filterForColumn = (column, source) => {
+    const meta = columnsMeta.find((item) => item.name === column)
+    const allowed = filterOperatorOptions(meta && meta.type).map(([value]) => value)
+    let op = (source && source.op) || 'contains'
+    if (!allowed.includes(op)) op = allowed.includes('contains') ? 'contains' : 'eq'
+    return {
+      mode: 'column',
+      column,
+      op,
+      value: '',
+      insensitive: source ? source.insensitive !== false : true,
+      enabled: true
+    }
+  }
+
+  const addFilterRow = (source) => {
     markTabDirty()
+    // The + sits on the row the user was editing. A new row starts from that row's column and operator,
+    // not from Raw SQL; when there is no row yet, it follows the cell the user selected in the grid.
+    if (source && source.mode !== 'raw' && source.column) {
+      setFilters((current) => [...current, filterForColumn(source.column, source)])
+      return
+    }
+    if (source) {
+      setFilters((current) => [...current, { mode: 'raw', raw: '', enabled: true }])
+      return
+    }
+    const picked = selection && orderedColumns ? orderedColumns[selection.c0] : null
+    if (picked && picked.name) {
+      setFilters((current) => [...current, filterForColumn(picked.name, null)])
+      return
+    }
     setFilters((current) => [...current, { mode: 'raw', raw: '', enabled: true }])
   }
 
@@ -9026,6 +9558,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
           return
         }
         if (filterOpen) {
+          // With a filter in force, Escape cannot hide the criteria — there would be no way back to them without
+          // re-opening the panel. It closes the panel only when it is empty.
+          if (filters.some((item) => filterValid(item))) return
           setFilterOpen(false)
           return
         }
@@ -9142,9 +9677,16 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   }
 
   const applyFilter = (index) => {
+    // Enter (or Apply) on one row applies that row alone by default: the other rows are switched off, not
+    // silently kept in the WHERE. "Apply all" is the explicit way to turn every row on, and Preferences can
+    // make Enter behave that way too.
+    if (!filterHasValue(filters[index])) return
+    const applyAll = uiGet('dbdesk.filterApply') === 'all'
     markTabDirty()
     setFilters((current) =>
-      current.map((row, i) => (i === index ? { ...row, enabled: true } : row))
+      current.map((row, i) =>
+        applyAll ? { ...row, enabled: true } : { ...row, enabled: i === index }
+      )
     )
     setOffset(0)
     setFilterRevision((value) => value + 1)
@@ -9175,6 +9717,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       lt: '<',
       gte: '≥',
       lte: '≤',
+      in: 'in',
+      notin: 'not in',
       isnull: 'is null',
       notnull: 'is not null'
     })[op] || op
@@ -9440,7 +9984,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
       return { ...stored, state: currentViewState() }
     })
     const store = readTabStore()
-    store[scopeFor(activeId, activeDb)] = {
+    const key = scopeFor(activeId, activeDb)
+    // Keep the closed-tab memory that lives beside the open tabs; this write is about the strip, not about it.
+    store[key] = {
+      ...(store[key] && typeof store[key] === 'object' ? store[key] : {}),
       tabs: snapshot.slice(-TABS_KEEP),
       activeTabId,
       savedAt: Date.now()
@@ -9515,7 +10062,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
   const closeAllConnections = () => {
     setOpenIds([])
     persistOpenIds([])
-    if (onHome) onHome()
+    // onCloseAll clears the remembered connection as well; plain onHome only leaves the workspace, which is why
+    // the launcher used to offer "Continue where you left off" for a connection that had just been closed.
+    if (onCloseAll) onCloseAll()
+    else if (onHome) onHome()
   }
 
   const editConnection = (id) => {
@@ -9524,6 +10074,26 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
     // the drawer only: no setActiveId, no tree fetch, no connection made
     setDraft({ ...emptyDraft(), ...connection, password: '' })
   }
+
+  // The group names that already exist, alphabetically, for the drawer's suggestion list.
+  const knownGroups = useMemo(() => {
+    const seen = new Set()
+    for (const connection of connections) {
+      const name = (connection.group || '').trim()
+      if (name) seen.add(name)
+    }
+    return [...seen].sort((a, b) => a.localeCompare(b))
+  }, [connections])
+
+  // Hosts worth suggesting: the two loopbacks, the Docker bridge, and whatever is already in the list.
+  const knownHosts = useMemo(() => {
+    const seen = new Set(['127.0.0.1', 'localhost', 'host.docker.internal'])
+    for (const connection of connections) {
+      const name = (connection.host || '').trim()
+      if (name && !/^https?:\/\//i.test(name)) seen.add(name)
+    }
+    return [...seen]
+  }, [connections])
 
   const groupedConnections = useMemo(() => {
     const map = new Map()
@@ -9737,14 +10307,26 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
             onClick: () => setTreeOpen(true),
             children: jsx(Codicon, { name: 'menu' })
           }),
+          // Back leaves the workspace and nothing else: the connections stay open, so the list offers them again and
+          // several can be held at once. Closing them is a separate, deliberate action.
           onHome
             ? jsx(Button, {
                 key: 'home',
                 variant: 'ghost',
                 size: 'sm',
-                title: 'All connections',
-                onClick: onHome,
+                title: 'Back to connections — they stay open',
+                onClick: () => onHome(),
                 children: jsx(Codicon, { name: 'chevron-left' })
+              })
+            : null,
+          onCloseAll
+            ? jsx(Button, {
+                key: 'close-all',
+                variant: 'ghost',
+                size: 'sm',
+                title: `Close all connections (${openIds.length})`,
+                onClick: closeAllConnections,
+                children: jsx(Codicon, { name: 'close-all' })
               })
             : null,
           jsx(Codicon, { key: 'i', name: 'database', className: 'hidden shrink-0 text-(--ui-text-secondary) sm:block' }),
@@ -10322,7 +10904,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                             }
                           })
                         : null,
-                      selected && filterOpen
+                      // A filter that is in force must be visible: a row count that looks wrong with no visible reason
+                      // is the worst kind of wrong. The panel stays as long as one filter is valid, whether or not the
+                      // toggle was used to close it.
+                      selected && (filterOpen || filters.some((item) => filterValid(item)))
                         ? jsxs('div', {
                             key: 'filter-panel',
                             className:
@@ -10333,7 +10918,13 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                   'div',
                                   {
                                     key: `filter-row-${index}`,
-                                    className: 'flex items-center gap-1.5',
+                                    'data-filter-active': filterValid(filter) ? 'true' : 'false',
+                                    className: cn(
+                                      'flex items-center gap-1.5 rounded-[4px] px-1 py-0.5 transition-colors',
+                                      filterValid(filter)
+                                        ? 'bg-primary/5 ring-1 ring-primary/30'
+                                        : ''
+                                    ),
                                     children: [
                                     jsx('input', {
                                       key: 'on',
@@ -10427,7 +11018,9 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                             disabled: ['isnull', 'notnull'].includes(
                                               filter.op
                                             ),
-                                            placeholder: 'value',
+                                            placeholder: ['in', 'notin'].includes(filter.op)
+                                              ? 'value1, value2, …'
+                                              : 'value',
                                             onChange: (event) =>
                                               updateFilter(index, {
                                                 value: event.target.value
@@ -10461,7 +11054,7 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                       variant: 'ghost',
                                       size: 'icon-xs',
                                       title: 'Add filter',
-                                      onClick: addFilterRow,
+                                      onClick: () => addFilterRow(filter),
                                       children: jsx(Codicon, { name: 'add' })
                                     })
                                   ].flat()
@@ -10968,6 +11561,8 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                             ref: sqlRef,
                             value: sql,
                             spellCheck: false,
+                            autoCorrect: 'off',
+                            autoCapitalize: 'off',
                             onScroll: syncSqlScroll,
                             className:
                               'relative h-32 w-full resize-y rounded-[3px] border border-transparent bg-transparent p-2 font-mono text-[12px] leading-5 text-transparent caret-(--ui-text-primary) outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60',
@@ -10978,9 +11573,10 @@ export function DbDesk({ onHome, startNew = false, editConnectionId = '', initia
                                   ? 'GET user:1   ·   HGETALL user:2   ·   KEYS *   ·   SCAN 0 MATCH user:* COUNT 100'
                                   : 'select * from public.users limit 50;',
                             onChange: (event) => {
-                              setSql(event.target.value)
+                              const next = straightenPunctuation(event.target.value)
+                              setSql(next)
                               setAiSuggestion(null)
-                              updateSuggestions(event.target.value, event.target.selectionStart)
+                              updateSuggestions(next, event.target.selectionStart)
                             },
                             onClick: (event) =>
                               updateSuggestions(sql, event.currentTarget.selectionStart),
@@ -12599,7 +13195,9 @@ jsxs('div', {
             onClose: () => setDraft(null),
             onSaved,
             onDeleted,
-            onImported: onTablePlusImported
+            onImported: onTablePlusImported,
+            groups: knownGroups,
+            hosts: knownHosts
           })
         : null
     ]

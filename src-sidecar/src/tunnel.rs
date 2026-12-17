@@ -25,10 +25,24 @@ pub struct Bastion {
     pub host: String,
     pub port: u16,
     pub user: String,
+    /// Empty when the connection uses a private key instead.
     pub password: String,
+    /// Path to an OpenSSH private key; empty when the connection uses a password.
+    pub key_path: String,
+    /// Passphrase for an encrypted private key; empty for an unencrypted one.
+    pub key_passphrase: String,
     /// From the *bastion's* point of view — not from here.
     pub target_host: String,
     pub target_port: u16,
+}
+
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{home}/{rest}");
+        }
+    }
+    path.to_string()
 }
 
 struct AcceptAll;
@@ -75,10 +89,28 @@ pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
     let mut handle = russh::client::connect(config, (bastion.host.clone(), bastion.port), AcceptAll)
         .await
         .map_err(|error| internal("SSH bastion", error))?;
-    let authenticated = handle
-        .authenticate_password(bastion.user.clone(), bastion.password.clone())
-        .await
-        .map_err(|error| internal("SSH bastion", error))?;
+    let authenticated = if !bastion.key_path.trim().is_empty() {
+        let path = expand_tilde(bastion.key_path.trim());
+        let passphrase = if bastion.key_passphrase.is_empty() {
+            None
+        } else {
+            Some(bastion.key_passphrase.as_str())
+        };
+        let key = russh::keys::load_secret_key(&path, passphrase)
+            .map_err(|error| bad_request(format!("cannot read the SSH key {path}: {error}")))?;
+        handle
+            .authenticate_publickey(
+                bastion.user.clone(),
+                russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None),
+            )
+            .await
+            .map_err(|error| internal("SSH bastion", error))?
+    } else {
+        handle
+            .authenticate_password(bastion.user.clone(), bastion.password.clone())
+            .await
+            .map_err(|error| internal("SSH bastion", error))?
+    };
     if let russh::client::AuthResult::Failure { remaining_methods, .. } = authenticated {
         // say what the server would accept: "wrong password" and "public keys only" need different fixes
         return Err(bad_request(format!(
@@ -118,11 +150,89 @@ pub async fn open(bastion: Bastion) -> Result<Running, ApiError> {
     Ok(Running { port, task: Some(task), child: None, via_loopback: true })
 }
 
+/// The OpenSSH route, used when the connection has neither a password nor a key: `ssh` can use the running
+/// agent, which is how the Python backend authenticated. It picks a loopback port and keeps the child alive.
+pub async fn ssh_cli(bastion: &Bastion) -> Result<Running, ApiError> {
+    if bastion.host.trim().is_empty() {
+        return Err(bad_request("the SSH bastion has no host"));
+    }
+    let probe = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|error| internal("SSH tunnel", error))?;
+    let port = probe
+        .local_addr()
+        .map_err(|error| internal("SSH tunnel", error))?
+        .port();
+    drop(probe);
+
+    let suffix: String = bastion.host.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let log_path = std::env::temp_dir().join(format!("dbdesk-ssh-{suffix}.log"));
+    let file = std::fs::File::create(&log_path).map_err(|error| internal("SSH tunnel", error))?;
+    let mut command = tokio::process::Command::new("ssh");
+    command.args([
+        "-N",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=8",
+        "-p",
+        &bastion.port.to_string(),
+    ]);
+    if !bastion.key_path.trim().is_empty() {
+        command.arg("-i").arg(expand_tilde(bastion.key_path.trim()));
+    }
+    command
+        .arg("-L")
+        .arg(format!(
+            "127.0.0.1:{port}:{}:{}",
+            bastion.target_host, bastion.target_port
+        ))
+        .arg(format!("{}@{}", bastion.user, bastion.host))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(file))
+        .kill_on_drop(true);
+    let mut child = command.spawn().map_err(|error| internal("SSH tunnel", error))?;
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| internal("SSH tunnel", error))? {
+            let detail = log_tail(&log_path);
+            return Err(bad_request(format!("SSH tunnel failed ({status}){detail}")));
+        }
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return Ok(Running { port, task: None, child: Some(child), via_loopback: true });
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill().await;
+            return Err(bad_request("SSH tunnel did not open in time"));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
 /// Run an operator-supplied command (SSM port forwarding, cloudflared, a bastion script, ...) and wait for the
 /// connection's own `host:port` to accept. The command is the tunnel; keeping its child handle in the registry
 /// is what stops it from being reaped while the connection is in use.
+/// macOS text substitution can leave `“`/`”` in a saved command. A shell command containing JSON must use
+/// straight quotes; fix the saved value even when the person has not opened the form since updating.
+fn straight_quotes(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' | '\u{2032}' => '\'',
+            '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' | '\u{2033}' => '"',
+            other => other,
+        })
+        .collect()
+}
+
 pub async fn command(connection: &Connection) -> Result<Running, ApiError> {
-    let command = connection.tunnel_command.trim();
+    let command = straight_quotes(connection.tunnel_command.trim());
+    let command = command.as_str();
     if command.is_empty() {
         return Err(bad_request("the custom tunnel command is empty"));
     }
@@ -153,7 +263,8 @@ pub async fn command(connection: &Connection) -> Result<Running, ApiError> {
         .spawn()
         .map_err(|error| internal("tunnel command", error))?;
 
-    let seconds = connection.tunnel_timeout.clamp(5, 120) as u64;
+    // 5s was an old default and is too tight for a cold SSM session; keep a floor that gives the command time.
+    let seconds = connection.tunnel_timeout.max(20).min(120) as u64;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(status) = child.try_wait().map_err(|error| internal("tunnel command", error))? {
@@ -206,15 +317,29 @@ fn log_tail(path: &std::path::Path) -> String {
 }
 
 /// Read from a socket without consuming it: used by the check below, which only needs to know it answers.
-pub async fn reachable(port: u16) -> bool {
+pub async fn reachable_at(host: &str, port: u16) -> bool {
     matches!(
-        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(("127.0.0.1", port))).await,
+        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((host, port))).await,
         Ok(Ok(_))
     )
 }
 
+pub async fn reachable(port: u16) -> bool {
+    reachable_at("127.0.0.1", port).await
+}
+
 #[cfg(test)]
 mod tests {
+    use super::straight_quotes;
+
+    #[test]
+    fn smart_quotes_in_a_tunnel_command_become_json_quotes() {
+        assert_eq!(
+            straight_quotes("--parameters '{\u{201c}host\u{201d}:[\u{201c}db\u{201d}]}'"),
+            "--parameters '{\"host\":[\"db\"]}'"
+        );
+    }
+
     #[test]
     fn a_forwarded_connection_answers_on_loopback_only() {
         // the bind address is the promise: a forward is never offered to the network

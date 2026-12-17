@@ -7,7 +7,7 @@ import '@vscode/codicons/dist/codicon.css'
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import plugin, { DbDesk } from './plugin.js'
+import plugin, { ConnectionSheet, DbDesk } from './plugin.js'
 import Launcher from './launcher.jsx'
 import SettingsDialog from './settings-dialog.jsx'
 import { isMacOS, sendNativeNotification } from './notify.js'
@@ -83,18 +83,18 @@ const KIND_LABELS = {
   http: 'HTTP gateway'
 }
 
-function StatusBar({ connection }) {
+function StatusBar({ connection, failed }) {
   return (
     <div className="flex h-7 shrink-0 items-center gap-3 border-t border-(--ui-stroke-secondary) bg-(--ui-bg-sidebar) px-3 text-[10.5px] text-(--ui-text-tertiary)">
       <span className="flex items-center gap-1.5">
         <span
           className={
             'size-1.5 rounded-full ' +
-            (connection ? 'bg-emerald-500' : 'bg-(--ui-text-tertiary) opacity-50')
+            (failed ? 'bg-red-500' : connection ? 'bg-emerald-500' : 'bg-(--ui-text-tertiary) opacity-50')
           }
         />
         <span className="text-(--ui-text-secondary)">
-          {connection ? 'Connected' : 'No connection'}
+          {failed ? 'Connection failed' : connection ? 'Connected' : 'No connection'}
         </span>
       </span>
       {/* Name, engine and the write mode are the first things to go when the bar has
@@ -322,11 +322,33 @@ function TitleBar() {
 
 function Shell() {
   useNativeNotifications()
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__) return undefined
+    let unlisten
+    let alive = true
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen('dbdesk-close-tab', () => {
+          window.dispatchEvent(new CustomEvent('dbdesk-close-tab'))
+        })
+      )
+      .then((stop) => {
+        if (alive) unlisten = stop
+        else stop()
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+      if (unlisten) unlisten()
+    }
+  }, [])
   const [view, setView] = useState('connections')
   const [startNew, setStartNew] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [active, setActive] = useState(null)
   const [editId, setEditId] = useState('')
+  const [sheet, setSheet] = useState(null)
+  const [connectError, setConnectError] = useState('')
   const [setupDraft, setSetupDraft] = useState(null)
   const [lastActiveId, setLastActiveId] = useState(() => {
     try {
@@ -362,6 +384,37 @@ function Shell() {
     }
   }, [view, generation, editId, startNew])
 
+  const closeAll = () => {
+    // Closing every connection means the next visit is a fresh one: forget which connection was open last, or the
+    // launcher greets you with "Continue where you left off" for something you just closed.
+    try {
+      localStorage.removeItem(ACTIVE_KEY)
+    } catch {
+      /* private mode */
+    }
+    setLastActiveId('')
+    setActive(null)
+    setView('connections')
+  }
+
+  // The red traffic light, on macOS, asks us to drop every connection rather than quit — the same thing the tab
+  // menu's "Close all connections" does, so the launcher returns without offering to resume what was just closed.
+  const closeAllRef = React.useRef(closeAll)
+  closeAllRef.current = closeAll
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return undefined
+    let unlisten = null
+    import('@tauri-apps/api/event')
+      .then(({ listen }) => listen('dbdesk-close-all', () => closeAllRef.current()))
+      .then((fn) => {
+        unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      if (unlisten) unlisten()
+    }
+  }, [])
+
   const open = (id) => {
     try {
       localStorage.setItem(ACTIVE_KEY, id)
@@ -371,22 +424,18 @@ function Shell() {
     setLastActiveId(id)
     setStartNew(false)
     setEditId('')
+    setConnectError('')
     setGeneration((value) => value + 1)
     setView('app')
   }
 
+  // Editing happens over the list, not instead of it: the page the person was reading stays where it was.
   const create = () => {
-    setStartNew(true)
-    setEditId('')
-    setGeneration((value) => value + 1)
-    setView('app')
+    setSheet({ startNew: true })
   }
 
   const edit = (id) => {
-    setStartNew(false)
-    setEditId(id)
-    setGeneration((value) => value + 1)
-    setView('app')
+    setSheet({ id })
   }
 
   useEffect(() => {
@@ -433,7 +482,19 @@ function Shell() {
           onSettings={() => setSettingsOpen(true)}
           onReviewDraft={(entry) => setup({ ...entry.draft, _draftId: entry.id })}
           resumeId={lastActiveId}
+          notice={connectError}
         />
+        {sheet ? (
+          <ConnectionSheet
+            connectionId={sheet.id || ''}
+            startNew={Boolean(sheet.startNew)}
+            onClose={() => setSheet(null)}
+            onSaved={() => {
+              setSheet(null)
+              window.dispatchEvent(new CustomEvent('dbdesk:reload'))
+            }}
+          />
+        ) : null}
         <SettingsDialog
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
@@ -453,9 +514,15 @@ function Shell() {
           initialDraft={setupDraft}
           onSettings={() => setSettingsOpen(true)}
           onHome={() => setView('connections')}
+          onCloseAll={closeAll}
+          onConnectFailed={(_id, message) => {
+            setConnectError(message)
+            setActive(null)
+            setView('connections')
+          }}
         />
       </div>
-      <StatusBar connection={active} />
+      <StatusBar connection={active} failed={!active && Boolean(connectError)} />
     </div>
     <SettingsDialog
       open={settingsOpen}

@@ -23,6 +23,51 @@ pub mod mongo {
     use super::*;
     use mongodb::bson::{Bson, Document, doc};
 
+    /// The URI for a stored connection, including SRV, authSource and the TLS mode.
+    pub fn uri_for(connection: &crate::store::Connection) -> String {
+        let host = connection.host.trim();
+        if host.starts_with("mongodb://") || host.starts_with("mongodb+srv://") {
+            return uri(host, connection.port, &connection.user, connection.password.as_deref().unwrap_or(""), &connection.dbname);
+        }
+        let srv = connection.mongo_srv;
+        let prefix = if srv { "mongodb+srv" } else { "mongodb" };
+        let credentials = if connection.user.is_empty() {
+            String::new()
+        } else {
+            format!("{}:{}@", encode(&connection.user), encode(connection.password.as_deref().unwrap_or("")))
+        };
+        let mut params: Vec<String> = Vec::new();
+        if !connection.user.is_empty() {
+            params.push(format!(
+                "authSource={}",
+                encode(if connection.auth_source.is_empty() { "admin" } else { &connection.auth_source })
+            ));
+        }
+        match connection.sslmode.to_ascii_lowercase().as_str() {
+            "require" | "verify-ca" | "verify-full" => {
+                params.push("tls=true".to_string());
+                if connection.sslmode.eq_ignore_ascii_case("verify-ca") {
+                    params.push("tlsAllowInvalidHostnames=true".to_string());
+                } else if connection.sslmode.eq_ignore_ascii_case("verify-full") {
+                    params.push("tlsAllowInvalidCertificates=false".to_string());
+                }
+            }
+            "allow" | "disable" => params.push("tls=false".to_string()),
+            _ => {}
+        }
+        let address = if srv {
+            host.replace("mongodb+srv://", "").replace("mongodb://", "").trim_end_matches('/').to_string()
+        } else {
+            format!(
+                "{}:{}",
+                host.replace("mongodb://", "").trim_end_matches('/'),
+                if connection.port == 0 { 27017 } else { connection.port }
+            )
+        };
+        let suffix = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
+        format!("{prefix}://{credentials}{address}/{suffix}")
+    }
+
     pub(super) fn uri(host: &str, port: i64, user: &str, password: &str, database: &str) -> String {
         if host.starts_with("mongodb://") || host.starts_with("mongodb+srv://") {
             return host.to_string();
@@ -137,16 +182,25 @@ pub mod mongo {
         password: &str,
         database: &str,
         collection: &str,
+        filter: &str,
         limit: i64,
         offset: i64,
         timeout: u64,
     ) -> Result<Page, ApiError> {
         let client = client(host, port, user, password, database, timeout).await?;
         let db = if database.is_empty() { "test" } else { database };
+        let filter_doc: Document = if filter.trim().is_empty() {
+            doc! {}
+        } else {
+            let value: Value = serde_json::from_str(filter)
+                .map_err(|_| bad_request("a MongoDB filter must be a JSON object"))?;
+            mongodb::bson::to_document(&value)
+                .map_err(|error| internal("MongoDB filter", error))?
+        };
         let mut cursor = client
             .database(db)
             .collection::<Document>(collection)
-            .find(doc! {})
+            .find(filter_doc)
             .skip(offset.max(0) as u64)
             .limit(limit + 1)
             .await
@@ -396,8 +450,10 @@ pub mod redis_kind {
         let client = redis::Client::open(url).map_err(|error| internal("Redis", error))?;
         let mut connection = client
             .get_multiplexed_async_connection_with_config(&redis::AsyncConnectionConfig::new()
-                .set_connection_timeout(std::time::Duration::from_secs(timeout.clamp(1, 30)))
-                .set_response_timeout(std::time::Duration::from_secs(timeout.clamp(1, 30))))
+                // redis 1.x makes both timeouts Option<Duration>: None means the driver's own default, and we
+                // always want ours, so every call says Some.
+                .set_connection_timeout(Some(std::time::Duration::from_secs(timeout.clamp(1, 30))))
+                .set_response_timeout(Some(std::time::Duration::from_secs(timeout.clamp(1, 30)))))
             .await
             .map_err(|error| internal("Redis", error))?;
         if index > 0 {
@@ -463,6 +519,7 @@ pub mod redis_kind {
         port: i64,
         password: &str,
         schema: &str,
+        pattern: &str,
         limit: i64,
         offset: i64,
         timeout: u64,
@@ -477,6 +534,8 @@ pub mod redis_kind {
         loop {
             let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
                 .arg(cursor)
+                .arg("MATCH")
+                .arg(if pattern.trim().is_empty() { "*" } else { pattern })
                 .arg("COUNT")
                 .arg(500u64)
                 .query_async(&mut connection)
@@ -529,6 +588,7 @@ pub mod redis_kind {
         host: &str,
         port: i64,
         password: &str,
+        index: i64,
         command: &str,
         limit: i64,
         readonly: bool,
@@ -540,7 +600,7 @@ pub mod redis_kind {
         if readonly && !READ_COMMANDS.contains(&name.as_str()) {
             return Err(bad_request(format!("read-only connection: {name} is not a read command")));
         }
-        let mut connection = client(host, port, password, 0, timeout).await?;
+        let mut connection = client(host, port, password, index, timeout).await?;
         let mut cmd = redis::cmd(&name);
         for argument in parts.iter().skip(1) {
             cmd.arg(argument);
@@ -552,11 +612,31 @@ pub mod redis_kind {
         Ok(Page { columns, rows: rows.into_iter().take(cap as usize).collect(), truncated })
     }
 
+    /// The same list the Python build refused to exceed, so a read-only connection answers identically.
     pub const READ_COMMANDS: &[&str] = &[
-        "GET", "MGET", "STRLEN", "TYPE", "TTL", "PTTL", "EXISTS", "KEYS", "SCAN", "DBSIZE", "INFO", "PING",
-        "LLEN", "LRANGE", "SCARD", "SMEMBERS", "SISMEMBER", "ZCARD", "ZRANGE", "ZSCORE", "HGET", "HMGET",
-        "HGETALL", "HKEYS", "HVALS", "HLEN", "XLEN", "XRANGE", "TIME", "MEMORY", "OBJECT", "DUMP",
+        "PING", "ECHO", "INFO", "DBSIZE", "TYPE", "TTL", "PTTL", "EXISTS", "STRLEN", "GET", "MGET", "GETRANGE",
+        "HGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "LRANGE", "LLEN", "LINDEX", "SMEMBERS", "SCARD",
+        "SISMEMBER", "ZRANGE", "ZRANGEBYSCORE", "ZCARD", "ZSCORE", "ZCOUNT", "SCAN", "HSCAN", "SSCAN", "ZSCAN",
+        "KEYS", "RANDOMKEY", "OBJECT", "MEMORY", "XRANGE", "XLEN", "XINFO", "PFCOUNT", "BITCOUNT", "DUMP",
     ];
+
+    /// `GET user:1` becomes `("GET", "GET user:1")`: the name for the answer and the exact preview an approval is
+    /// bound to, both parsed once, the way the command will be run.
+    pub fn preview(command: &str) -> Result<(String, String), ApiError> {
+        let parts = split_command(command)?;
+        let Some(name) = parts.first() else {
+            return Err(bad_request("enter a Redis command, e.g. GET user:1"));
+        };
+        Ok((name.to_ascii_uppercase(), parts.join(" ")))
+    }
+
+    /// The db a console request names. `db3` and `3` both mean 3; anything else keeps the connection's index.
+    pub fn db_index(configured: i64, database: &str) -> i64 {
+        let trimmed = database.trim();
+        let lowered = trimmed.to_ascii_lowercase();
+        let digits = if lowered.starts_with("db") { &trimmed[2..] } else { trimmed };
+        digits.parse::<i64>().unwrap_or(configured).clamp(0, 4095)
+    }
 
     pub(super) fn split_command(command: &str) -> Result<Vec<String>, ApiError> {
         let mut parts = Vec::new();
@@ -656,6 +736,24 @@ mod tests {
     }
 
     #[test]
+    fn a_console_database_names_an_index_and_falls_back_otherwise() {
+        assert_eq!(redis_kind::db_index(2, "db7"), 7);
+        assert_eq!(redis_kind::db_index(2, "DB7"), 7);
+        assert_eq!(redis_kind::db_index(2, "7"), 7);
+        assert_eq!(redis_kind::db_index(2, ""), 2);
+        assert_eq!(redis_kind::db_index(2, "app"), 2);
+        assert_eq!(redis_kind::db_index(2, "-4"), 0);
+        assert_eq!(redis_kind::db_index(2, "9999"), 4095);
+    }
+
+    #[test]
+    fn a_preview_uppercases_the_verb_and_keeps_the_arguments() {
+        let (name, preview) = redis_kind::preview("  set user:1 \"Ali Hassan\"  ").expect("parses");
+        assert_eq!(name, "SET");
+        assert_eq!(preview, "set user:1 Ali Hassan");
+    }
+
+    #[test]
     fn the_read_command_list_has_no_writes_in_it() {
         for write in ["SET", "DEL", "FLUSHALL", "LPUSH", "HSET", "EXPIRE", "RENAME"] {
             assert!(!redis_kind::READ_COMMANDS.contains(&write), "{write} must not be a read command");
@@ -665,6 +763,18 @@ mod tests {
 
     #[test]
     fn a_mongo_uri_carries_credentials_without_breaking_on_special_characters() {
+        let mut srv = crate::store::Connection::blank();
+        srv.host = "cluster.example".into();
+        srv.user = "u".into();
+        srv.password = Some("p".into());
+        srv.auth_source = "admin".into();
+        srv.mongo_srv = true;
+        srv.sslmode = "require".into();
+        assert_eq!(
+            mongo::uri_for(&srv),
+            "mongodb+srv://u:p@cluster.example/?authSource=admin&tls=true"
+        );
+
         let uri = mongo::uri("localhost", 27017, "wu@n", "p@ss:word", "demo");
         assert!(uri.starts_with("mongodb://wu%40n:p%40ss%3Aword@localhost:27017/demo"), "{uri}");
         assert_eq!(mongo::uri("mongodb://x:1/", 1, "u", "p", "d"), "mongodb://x:1/");

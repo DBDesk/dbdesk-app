@@ -1,4 +1,4 @@
-fastapi>=0.165.0
+fastapi>=0.165.2
 uvicorn>=0.55.0
 cryptography>=50.0.2; platform_machine != "ARM64"
 # cryptography stopped publishing win_arm64 wheels after 46.0.1, and that release is
@@ -8,7 +8,7 @@ cryptography>=50.0.2; platform_machine != "ARM64"
 # there the pure-Python pg8000 below is the driver instead.
 psycopg[binary]>=3.3.9; platform_machine != "ARM64"
 pycryptodome>=4.7.0; platform_machine == "ARM64"
-pg8000>=1.31.5
+pg8000>=1.31.8
 # SQL Server: wheels for every platform including Windows on ARM, FreeTDS bundled,
 # so there is no ODBC driver (msodbcsql18) to install on the user's machine.
 pymssql>=2.4.6

@@ -7,17 +7,17 @@ description = "DB Desk desktop UI, drawn with Rune instead of a webview"
 
 # Rune is pre-release and publishes no crate: pin the dev rev we built and verified.
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3", features = ["tooling"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "82bf8554d3e0f76b8d518ab29421be7866ec6e43", features = ["tooling"] }
 ureq = { version = "3", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "fbbf715b559fdd95acc034b2d71f90547922d6f3" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "82bf8554d3e0f76b8d518ab29421be7866ec6e43" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "82bf8554d3e0f76b8d518ab29421be7866ec6e43" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "82bf8554d3e0f76b8d518ab29421be7866ec6e43" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "82bf8554d3e0f76b8d518ab29421be7866ec6e43" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "82bf8554d3e0f76b8d518ab29421be7866ec6e43" }
 
 [[bin]]
 name = "dbdesk-rune"

@@ -3,14 +3,25 @@
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 struct Server(Mutex<Option<Child>>);
+
+/// How many connections the window currently has open. The red traffic light is not "quit" while there are
+/// any: it drops them and returns to the connection list, the way TablePlus does, so the next visit is clean.
+struct OpenConnections(AtomicUsize);
+
+#[tauri::command]
+fn dbdesk_set_open_connections(count: usize, state: tauri::State<OpenConnections>) {
+    state.0.store(count, Ordering::Relaxed);
+}
 
 #[derive(Serialize, Deserialize)]
 struct WindowState {
@@ -372,6 +383,7 @@ fn wait_for_port(port: u16, attempts: u32) -> bool {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -379,7 +391,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             native_notify,
             notification_diagnostics,
-            open_notification_settings
+            open_notification_settings,
+            dbdesk_set_open_connections
         ])
         .setup(|app| {
             let home = std::env::var("DBDESK_HOME")
@@ -387,6 +400,41 @@ fn main() {
                 .unwrap_or_else(|_| default_home());
             std::fs::create_dir_all(&home).ok();
             app.manage(Server(Mutex::new(None)));
+            app.manage(OpenConnections(AtomicUsize::new(0)));
+
+            // Cmd+W belongs to the active tab, not the window. The system menu normally owns that key
+            // equivalent, so replace the default menu item with one that tells the window to close a tab.
+            #[cfg(target_os = "macos")]
+            {
+                let close_tab = MenuItemBuilder::with_id("dbdesk-close-tab", "Close Tab")
+                    .accelerator("CmdOrCtrl+W")
+                    .build(app)?;
+                let quit = PredefinedMenuItem::quit(app, None)?;
+                let app_menu = SubmenuBuilder::new(app, "DB Desk")
+                    .item(&quit)
+                    .build()?;
+                let edit_menu = SubmenuBuilder::new(app, "Edit")
+                    .item(&PredefinedMenuItem::undo(app, None)?)
+                    .item(&PredefinedMenuItem::redo(app, None)?)
+                    .separator()
+                    .item(&PredefinedMenuItem::cut(app, None)?)
+                    .item(&PredefinedMenuItem::copy(app, None)?)
+                    .item(&PredefinedMenuItem::paste(app, None)?)
+                    .item(&PredefinedMenuItem::select_all(app, None)?)
+                    .build()?;
+                let file_menu = SubmenuBuilder::new(app, "File")
+                    .item(&close_tab)
+                    .build()?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&app_menu, &edit_menu, &file_menu])
+                    .build()?;
+                app.set_menu(menu)?;
+                app.on_menu_event(|app, event| {
+                    if event.id() == "dbdesk-close-tab" {
+                        let _ = app.emit("dbdesk-close-tab", ());
+                    }
+                });
+            }
 
             // Show the splash immediately, then start the sidecar off-thread and
             // navigate the same window once it accepts connections.
@@ -408,8 +456,22 @@ fn main() {
             {
                 let handle = app.handle().clone();
                 let home_events = home.clone();
+                let counter = app.handle().clone();
                 _window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        // With a connection open, the red button means "close all connections", not "quit":
+                        // the window stays, the launcher comes back, and it comes back without a resume.
+                        #[cfg(target_os = "macos")]
+                        {
+                            let open = counter.state::<OpenConnections>().0.load(Ordering::Relaxed);
+                            if open > 0 {
+                                api.prevent_close();
+                                if let Some(window) = counter.get_webview_window("main") {
+                                    let _ = window.emit("dbdesk-close-all", ());
+                                }
+                                return;
+                            }
+                        }
                         if let Some(window) = handle.get_webview_window("main") {
                             save_window_state(&home_events, &window);
                         }

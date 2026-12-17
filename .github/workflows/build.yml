@@ -3,6 +3,10 @@ name: build
 on:
   push:
     branches: [main]
+    # A tag gets its own concurrency group, so a release's build can no longer be cancelled by the next
+    # push to main — which is how v0.17.18 was lost: the tag's commit was built, cancelled, and release
+    # then refused to publish a build that ended as null.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -45,6 +49,16 @@ jobs:
       # the shipped engine is Rust, so its own tests run here too
       - name: Run the engine's Rust tests
         run: cargo test --manifest-path src-sidecar/Cargo.toml --release
+
+      # The window is the product; these drive the built UI against a real sidecar, a real SQLite file and the
+      # real loopback API. A mock would not have caught the display-order / payload-order cell bug.
+      # Reuse this build in the E2E server: a cold debug build can outlast the web-server window.
+      - name: Build the sidecar for the UI tests
+        run: cargo build --release --manifest-path src-sidecar/Cargo.toml
+      - name: Install the Playwright browser
+        run: npm --prefix ui exec -- playwright install --with-deps chromium
+      - name: Run the UI end-to-end tests
+        run: npm --prefix ui run test:e2e
 
       # plugin/ is generated from the app sources; a stale copy is how the two
       # releases drifted apart before they shared a repository.

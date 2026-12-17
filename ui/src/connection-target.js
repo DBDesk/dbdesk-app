@@ -44,7 +44,9 @@ export function connectionTarget(connection) {
 
   if (kind === 'mcp') {
     const server = present(connection.mcp_server) || present(connection.mcp_url)
-    return server ? `MCP · ${server}` : 'MCP'
+    // Just the server. The caller already prints the kind ("MCP") in front of it, and prefixing it here too
+    // produced "MCP · MCP · https://…" on every MCP card.
+    return server || 'MCP'
   }
 
   if (URL_KINDS.includes(kind)) {

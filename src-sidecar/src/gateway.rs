@@ -195,7 +195,33 @@ pub struct Gateway<'a> {
     pub extra: Option<&'a Value>,
     pub token: Option<&'a str>,
     pub headers: &'a [(String, String)],
+    pub method: &'a str,
+    pub body_mode: &'a str,
     pub timeout: std::time::Duration,
+}
+
+/// The `Name: value` block the HTTP gateway form stores. Header names that would change the request framing
+/// are ignored, exactly like the ClickHouse client.
+pub fn header_pairs(raw: &str) -> Vec<(String, String)> {
+    const DENY: [&str; 4] = ["host", "content-length", "connection", "transfer-encoding"];
+    raw.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (name, value) = line.split_once(':')?;
+            let name = name.trim();
+            if name.is_empty()
+                || name.len() > 64
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                || DENY.contains(&name.to_ascii_lowercase().as_str())
+            {
+                return None;
+            }
+            Some((name.to_string(), value.trim().chars().take(4000).collect()))
+        })
+        .collect()
 }
 
 /// Speak MCP: one `initialize`, then `tools/call`, carrying the session id the server hands back.
@@ -302,16 +328,25 @@ pub async fn mcp_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiErr
     Ok(result)
 }
 
-/// A plain HTTP gateway: POST `{"sql": ...}` and take the JSON back.
+/// A plain HTTP gateway: GET a query parameter or POST JSON/raw SQL, and take the JSON back.
 pub async fn http_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiError> {
     let client = reqwest::Client::builder()
         .timeout(gateway.timeout)
         .build()
         .map_err(|error| internal("HTTP gateway", error))?;
-    let mut request = client
-        .post(gateway.url)
-        .header("content-type", "application/json")
-        .json(&json!({ gateway.sql_argument: sql }));
+    let mut request = if gateway.method.eq_ignore_ascii_case("get") {
+        client.get(gateway.url).query(&[(gateway.sql_argument, sql)])
+    } else if gateway.body_mode.eq_ignore_ascii_case("raw") {
+        client
+            .post(gateway.url)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(sql.to_string())
+    } else {
+        client
+            .post(gateway.url)
+            .header("content-type", "application/json")
+            .json(&json!({ gateway.sql_argument: sql }))
+    };
     if let Some(token) = gateway.token {
         request = request.bearer_auth(token);
     }
@@ -322,6 +357,9 @@ pub async fn http_query(gateway: &Gateway<'_>, sql: &str) -> Result<Value, ApiEr
     let status = response.status();
     let text = response.text().await.map_err(|error| internal("HTTP gateway", error))?;
     if !status.is_success() {
+        if let Some(message) = cloudflare_block("HTTP gateway", status.as_u16(), &text) {
+            return Err(bad_request(message));
+        }
         return Err(bad_request(format!("HTTP gateway: {}", first_line(&text))));
     }
     parse_envelope(&text)
@@ -585,6 +623,48 @@ mod row_shape_tests {
         let value = json!({ "rows": [[1, "Ali"], [2, "Siti"]] });
         let page = table_from_value(&value, 10).expect("parses");
         assert_eq!(page.rows[0], vec![json!(1), json!("Ali")]);
+    }
+}
+
+#[cfg(test)]
+mod http_gateway_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_http_gateway_can_be_a_get_with_saved_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let app = axum::Router::new().route(
+            "/q",
+            axum::routing::get(
+                |axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+                 headers: axum::http::HeaderMap| async move {
+                    assert_eq!(params.get("q").map(String::as_str), Some("SELECT 1"));
+                    assert_eq!(
+                        headers.get("cf-access-client-id").and_then(|value| value.to_str().ok()),
+                        Some("id")
+                    );
+                    axum::Json(serde_json::json!({ "ok": true }))
+                },
+            ),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let url = format!("http://127.0.0.1:{port}/q");
+        let headers = header_pairs("CF-Access-Client-Id: id");
+        let gateway = Gateway {
+            url: &url,
+            tool: "",
+            sql_argument: "q",
+            extra: None,
+            token: None,
+            headers: &headers,
+            method: "GET",
+            body_mode: "json",
+            timeout: std::time::Duration::from_secs(10),
+        };
+        let value = http_query(&gateway, "SELECT 1").await.expect("answered");
+        assert_eq!(value["ok"], serde_json::json!(true));
     }
 }
 
