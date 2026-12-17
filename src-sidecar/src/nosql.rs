@@ -450,8 +450,10 @@ pub mod redis_kind {
         let client = redis::Client::open(url).map_err(|error| internal("Redis", error))?;
         let mut connection = client
             .get_multiplexed_async_connection_with_config(&redis::AsyncConnectionConfig::new()
-                .set_connection_timeout(std::time::Duration::from_secs(timeout.clamp(1, 30)))
-                .set_response_timeout(std::time::Duration::from_secs(timeout.clamp(1, 30))))
+                // redis 1.x makes both timeouts Option<Duration>: None means the driver's own default, and we
+                // always want ours, so every call says Some.
+                .set_connection_timeout(Some(std::time::Duration::from_secs(timeout.clamp(1, 30))))
+                .set_response_timeout(Some(std::time::Duration::from_secs(timeout.clamp(1, 30)))))
             .await
             .map_err(|error| internal("Redis", error))?;
         if index > 0 {
