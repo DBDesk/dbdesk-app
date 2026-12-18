@@ -1,7 +1,7 @@
 {
   "name": "dbdesk-ui",
   "private": true,
-  "version": "0.17.23",
+  "version": "0.17.24",
   "homepage": "https://dbdesk.app",
   "type": "module",
   "scripts": {
