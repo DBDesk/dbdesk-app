@@ -647,7 +647,8 @@ function writeDbMap(map) {
 function toCsv(columns, rows) {
   const escape = (value) => {
     if (value === null || value === undefined) return ''
-    const text = String(value)
+    // the same rule as the grid: a jsonb column exports as JSON, not as [object Object]
+    const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
     return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
   }
   const lines = [columns.map((column) => escape(column.name)).join(',')]
@@ -1745,7 +1746,8 @@ function Grid({
                         // row position instead would pair a reordered header with someone else's value.
                         const value = row[col.valueIndex === undefined ? ci : col.valueIndex]
                         const isNull = value === null || value === undefined
-                        const text = isNull ? 'NULL' : String(value)
+                        // jsonb arrives as an object, and String({}) is the two words nobody can read
+                        const text = isNull ? 'NULL' : cellDisplay(value)
                         return jsx(
                           'td',
                           {
@@ -1976,9 +1978,25 @@ function prettyJsonText(raw) {
   return null
 }
 
+/**
+ * One cell, as a person reads it. Objects and arrays are JSON — `String({...})` is `[object Object]`, which tells
+ * nobody anything about the value they are looking at.
+ */
+function cellDisplay(value) {
+  if (value === null || value === undefined) return 'NULL'
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
 function CellEditor({ editor, column, onCancel, onSave, readOnly = false }) {
   const kind = columnKind(column.type)
-  const [value, setValue] = useState(editor.value === null ? '' : String(editor.value))
+  const [value, setValue] = useState(editor.value === null ? '' : cellDisplay(editor.value))
   const [flag, setFlag] = useState(isTruthy(editor.value))
   const [isNull, setIsNull] = useState(editor.value === null)
   const [busy, setBusy] = useState(false)
