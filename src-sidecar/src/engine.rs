@@ -8,7 +8,9 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::store::Connection;
-use crate::{cassandra, nosql, oracle, rest_http};
+#[cfg(feature = "oracle")]
+use crate::oracle;
+use crate::{cassandra, nosql, rest_http};
 use crate::{ColumnOut, Page, TableOut, bad_request, not_implemented};
 
 pub const MAX_ROWS: i64 = 200_000;
@@ -45,7 +47,7 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
         "postgres" => postgres::tree(connection, database).await,
         "mysql" => mysql::tree(connection, database).await,
         "clickhouse" => clickhouse::tree(connection, database).await,
-        "duckdb" => duckdb_kind::tree(connection),
+        "duckdb" => duckdb_tree(connection),
         "mssql" => mssql::tree(connection).await,
         "mcp" | "http" => gateway_table(connection, database).await,
         "elasticsearch" => rest_http::elasticsearch::tree(&rest(connection)?).await,
@@ -63,15 +65,7 @@ pub async fn tree(connection: &Connection, database: &str) -> Result<Vec<TableOu
             )
             .await
         }
-        "oracle" => {
-            oracle::tree(
-                &connection.host,
-                connection.port,
-                &connection.user,
-                connection.password.clone().unwrap_or_default().as_str(),
-                &connection.dbname,
-            )
-        }
+        "oracle" => oracle_tree(connection),
         "cassandra" => {
             cassandra::tree(
                 &connection.host,
@@ -103,7 +97,7 @@ pub async fn columns(
         "postgres" => postgres::columns(connection, database, schema, table).await,
         "mysql" => mysql::columns(connection, database, schema, table).await,
         "clickhouse" => clickhouse::columns(connection, database, schema, table).await,
-        "duckdb" => duckdb_kind::columns(connection, schema, table),
+        "duckdb" => duckdb_columns(connection, schema, table),
         "mssql" => mssql::columns(connection, schema, table).await,
         "elasticsearch" => rest_http::elasticsearch::columns(&rest(connection)?, table).await,
         "influxdb3" => rest_http::influx::columns(&rest(connection)?, schema, table).await,
@@ -121,17 +115,7 @@ pub async fn columns(
             )
             .await
         }
-        "oracle" => {
-            oracle::columns(
-                &connection.host,
-                connection.port,
-                &connection.user,
-                connection.password.clone().unwrap_or_default().as_str(),
-                &connection.dbname,
-                schema,
-                table,
-            )
-        }
+        "oracle" => oracle_columns(connection, schema, table),
         "cassandra" => {
             cassandra::columns(
                 &connection.host,
@@ -185,7 +169,7 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
         "postgres" => postgres::rows(connection, query).await,
         "mysql" => mysql::rows(connection, query).await,
         "clickhouse" => clickhouse::rows(connection, query).await,
-        "duckdb" => duckdb_kind::rows(connection, query),
+        "duckdb" => duckdb_rows(connection, query),
         "mssql" => mssql::rows(connection, query).await,
         "elasticsearch" => {
             let filter = query
@@ -214,19 +198,7 @@ pub async fn rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page,
             )
             .await
         }
-        "oracle" => {
-            oracle::rows(
-                &connection.host,
-                connection.port,
-                &connection.user,
-                connection.password.clone().unwrap_or_default().as_str(),
-                &connection.dbname,
-                query.schema,
-                query.table,
-                query.limit,
-                query.offset,
-            )
-        }
+        "oracle" => oracle_rows(connection, query),
         "cassandra" => {
             cassandra::rows(
                 &connection.host,
@@ -286,7 +258,7 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
         "postgres" => postgres::query(connection, database, sql, limit).await,
         "mysql" => mysql::query(connection, database, sql, limit).await,
         "clickhouse" => clickhouse::query(connection, database, sql, limit).await,
-        "duckdb" => duckdb_kind::query(connection, sql, limit),
+        "duckdb" => duckdb_query(connection, sql, limit),
         "mssql" => mssql::query(connection, sql, limit).await,
         "elasticsearch" => rest_http::elasticsearch::query(&rest(connection)?, sql, limit).await,
         "influxdb3" => rest_http::influx::query(&rest(connection)?, sql, limit).await,
@@ -305,17 +277,7 @@ pub async fn run(connection: &Connection, database: &str, sql: &str, limit: i64)
             )
             .await
         }
-        "oracle" => {
-            oracle::query(
-                &connection.host,
-                connection.port,
-                &connection.user,
-                connection.password.clone().unwrap_or_default().as_str(),
-                &connection.dbname,
-                sql,
-                limit,
-            )
-        }
+        "oracle" => oracle_query(connection, sql, limit),
         "cassandra" => {
             cassandra::query(
                 &connection.host,
@@ -572,6 +534,7 @@ pub fn rest(connection: &Connection) -> Result<crate::rest_http::Rest<'_>, crate
 
 // --------------------------------------------------------------------------- DuckDB
 
+#[cfg(feature = "duckdb")]
 pub mod duckdb_kind {
     use super::*;
     use duckdb::types::Value as Duck;
@@ -1811,4 +1774,117 @@ mod gateway_table_tests {
         assert_eq!(tables[0].name, "orders");
         assert_eq!(tables[0].est_rows, 3);
     }
+}
+
+// --------------------------------------------------------------------------- engines left out of this build
+
+// On a build without the engine the connection still exists — it was made on a desktop — so the answer is a
+// sentence naming the reason, not a panic and not an empty grid.
+#[cfg(feature = "duckdb")]
+fn duckdb_tree(connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+    duckdb_kind::tree(connection)
+}
+#[cfg(not(feature = "duckdb"))]
+fn duckdb_tree(_connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+    Err(missing("DuckDB"))
+}
+
+#[cfg(feature = "duckdb")]
+fn duckdb_columns(connection: &Connection, schema: &str, table: &str) -> Result<Vec<ColumnOut>, crate::ApiError> {
+    duckdb_kind::columns(connection, schema, table)
+}
+#[cfg(not(feature = "duckdb"))]
+fn duckdb_columns(_connection: &Connection, _schema: &str, _table: &str) -> Result<Vec<ColumnOut>, crate::ApiError> {
+    Err(missing("DuckDB"))
+}
+
+#[cfg(feature = "duckdb")]
+fn duckdb_rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+    duckdb_kind::rows(connection, query)
+}
+#[cfg(not(feature = "duckdb"))]
+fn duckdb_rows(_connection: &Connection, _query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+    Err(missing("DuckDB"))
+}
+
+#[cfg(feature = "duckdb")]
+fn duckdb_query(connection: &Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+    duckdb_kind::query(connection, sql, limit)
+}
+#[cfg(not(feature = "duckdb"))]
+fn duckdb_query(_connection: &Connection, _sql: &str, _limit: i64) -> Result<Page, crate::ApiError> {
+    Err(missing("DuckDB"))
+}
+
+#[cfg(feature = "oracle")]
+fn oracle_tree(connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+    oracle::tree(
+        &connection.host,
+        connection.port,
+        &connection.user,
+        connection.password.clone().unwrap_or_default().as_str(),
+        &connection.dbname,
+    )
+}
+#[cfg(not(feature = "oracle"))]
+fn oracle_tree(_connection: &Connection) -> Result<Vec<TableOut>, crate::ApiError> {
+    Err(missing("Oracle"))
+}
+
+#[cfg(feature = "oracle")]
+fn oracle_columns(connection: &Connection, schema: &str, table: &str) -> Result<Vec<ColumnOut>, crate::ApiError> {
+    oracle::columns(
+        &connection.host,
+        connection.port,
+        &connection.user,
+        connection.password.clone().unwrap_or_default().as_str(),
+        &connection.dbname,
+        schema,
+        table,
+    )
+}
+#[cfg(not(feature = "oracle"))]
+fn oracle_columns(_connection: &Connection, _schema: &str, _table: &str) -> Result<Vec<ColumnOut>, crate::ApiError> {
+    Err(missing("Oracle"))
+}
+
+#[cfg(feature = "oracle")]
+fn oracle_rows(connection: &Connection, query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+    oracle::rows(
+        &connection.host,
+        connection.port,
+        &connection.user,
+        connection.password.clone().unwrap_or_default().as_str(),
+        &connection.dbname,
+        query.schema,
+        query.table,
+        query.limit,
+        query.offset,
+    )
+}
+#[cfg(not(feature = "oracle"))]
+fn oracle_rows(_connection: &Connection, _query: &RowQuery<'_>) -> Result<Page, crate::ApiError> {
+    Err(missing("Oracle"))
+}
+
+#[cfg(feature = "oracle")]
+fn oracle_query(connection: &Connection, sql: &str, limit: i64) -> Result<Page, crate::ApiError> {
+    oracle::query(
+        &connection.host,
+        connection.port,
+        &connection.user,
+        connection.password.clone().unwrap_or_default().as_str(),
+        &connection.dbname,
+        sql,
+        limit,
+    )
+}
+#[cfg(not(feature = "oracle"))]
+fn oracle_query(_connection: &Connection, _sql: &str, _limit: i64) -> Result<Page, crate::ApiError> {
+    Err(missing("Oracle"))
+}
+
+#[cfg(not(all(feature = "duckdb", feature = "oracle")))]
+fn missing(engine: &str) -> crate::ApiError {
+    not_implemented(&format!("{engine} is not built into this edition"))
 }
