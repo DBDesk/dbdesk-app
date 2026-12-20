@@ -14,7 +14,7 @@ aes-gcm = "0.10"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 base64 = "0.23"
-rusqlite = { version = "0.43", features = ["bundled", "column_decltype"] }
+rusqlite = { version = "0.44", features = ["bundled", "column_decltype"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 mysql_async = { version = "0.36", default-features = false, features = ["default-rustls"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
