@@ -15,6 +15,7 @@ Read-only by default; writes need an explicit toggle, and production connections
 - [Security](https://dbdesk.app/docs/security.html): What DB Desk reaches, what leaves your machine, threat model.
 - [Development](https://dbdesk.app/docs/development.html): Build from source, run the suite, package.
 - [Signing](https://dbdesk.app/docs/signing.html): Sign and notarize a release.
+- [Android](https://dbdesk.app/docs/android.html): DB Desk on a phone: the same sidecar, and two engines left out on purpose.
 - [Troubleshooting](https://dbdesk.app/docs/troubleshooting.html): Symptom, cause, fix.
 - [Security model](https://dbdesk.app/security/): what leaves the machine, measured, with the script that reproduces the numbers.
 

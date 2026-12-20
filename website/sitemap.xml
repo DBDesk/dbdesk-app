@@ -11,5 +11,6 @@
   <url><loc>https://dbdesk.app/docs/security.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/development.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/signing.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dbdesk.app/docs/android.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
   <url><loc>https://dbdesk.app/docs/troubleshooting.html</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>
 </urlset>

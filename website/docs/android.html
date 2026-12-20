@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Android — DB Desk docs</title>
+<meta name="description" content="DB Desk on a phone: the same sidecar, and two engines left out on purpose.">
+<link rel="canonical" href="https://dbdesk.app/docs/android.html">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://dbdesk.app/docs/android.html">
+<meta property="og:site_name" content="DB Desk">
+<meta property="og:title" content="Android — DB Desk docs">
+<meta property="og:description" content="DB Desk on a phone: the same sidecar, and two engines left out on purpose.">
+<meta property="og:image" content="https://dbdesk.app/assets/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/favicon.svg">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt">
+<link rel="stylesheet" href="/assets/styles.css">
+<script src="/assets/site.js" defer></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"DB Desk","item":"https://dbdesk.app/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://dbdesk.app/docs/"},{"@type":"ListItem","position":3,"name":"Android","item":"https://dbdesk.app/docs/android.html"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Android","description":"DB Desk on a phone: the same sidecar, and two engines left out on purpose.","url":"https://dbdesk.app/docs/android.html","isPartOf":{"@type":"WebSite","name":"DB Desk","url":"https://dbdesk.app/"},"publisher":{"@type":"Organization","name":"DB Desk"}}</script>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <defs>
+    <symbol id="i-mark" viewBox="0 0 24 24">
+      <rect x="1" y="1" width="22" height="22" rx="6" fill="currentColor" opacity=".12"/>
+      <ellipse cx="12" cy="7.4" rx="5.1" ry="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M6.9 7.4v9.2c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2V7.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M6.9 12c0 1.2 2.3 2.2 5.1 2.2s5.1-1 5.1-2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    </symbol>
+    <symbol id="i-github" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2.2a9.8 9.8 0 0 0-3.1 19.1c.5.1.7-.2.7-.5v-1.9c-2.7.6-3.3-1.2-3.3-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.3-1.1.6-1.4-2.2-.3-4.5-1.1-4.5-4.9 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.3 9.3 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.8-2.3 4.6-4.5 4.9.4.3.7 1 .7 2v2.9c0 .3.2.6.7.5A9.8 9.8 0 0 0 12 2.2Z"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/">
+      <svg style="color:var(--primary)"><use href="#i-mark"/></svg>
+      DB Desk
+    </a>
+    <nav class="nav-links">
+      <a href="/#features">Features</a>
+      <a href="/#databases">Databases</a>
+      <a href="/#ai">AI</a>
+      <a href="/#mcp">MCP</a>
+      <a href="/security/">Security</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/#download">Download</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="btn btn-ghost" href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">
+        <svg><use href="#i-github"/></svg> GitHub
+      </a>
+      <a class="btn btn-primary" href="https://github.com/DBDesk/dbdesk-app/releases/latest">Download</a>
+    </div>
+    <details class="nav-mobile">
+      <summary aria-label="Menu" role="button"><svg class="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></summary>
+      <div class="nav-mobile-panel">
+        <a class="nav-mobile-cta" href="/#download">Download</a>
+        <a href="/#features">Features</a>
+        <a href="/#databases">Databases</a>
+        <a href="/#ai">AI</a>
+        <a href="/#mcp">MCP</a>
+        <a href="/security/">Security</a>
+        <a href="/docs/" aria-current="page">Docs</a>
+        <a href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">Source on GitHub</a>
+      </div>
+    </details>
+  </div>
+</header>
+
+<main class="docs">
+  <div class="wrap docs-grid">
+    <nav class="docs-nav" aria-label="Documentation">
+      <a class="docs-nav-item" href="/docs/">Overview</a>
+      <a class="docs-nav-item" href="/docs/getting-started.html">Getting started</a><a class="docs-nav-item" href="/docs/tableplus.html">From TablePlus</a><a class="docs-nav-item" href="/docs/features.html">Features</a><a class="docs-nav-item" href="/docs/cli.html">Command line</a><a class="docs-nav-item" href="/docs/mcp.html">MCP server</a><a class="docs-nav-item" href="/docs/security.html">Security</a><a class="docs-nav-item" href="/docs/development.html">Development</a><a class="docs-nav-item" href="/docs/signing.html">Signing</a><a class="docs-nav-item is-active" href="/docs/android.html">Android</a><a class="docs-nav-item" href="/docs/troubleshooting.html">Troubleshooting</a>
+    </nav>
+    <article class="docs-body prose">
+      <h1>Android</h1>
+<p>DB Desk on a phone runs the <strong>same sidecar as the desktop</strong>, bundled inside the APK, and talks to it on
+<code>127.0.0.1</code> exactly as the desktop window does. Nothing is proxied and no server is required: the phone holds the
+connections, the credentials and the work.</p>
+<p>This is a decision record as much as a page: two engines are deliberately left out, and the reasons are the kind
+that get re-litigated unless they are written down.</p>
+<h2 id="two-engines-are-out-on-purpose">Two engines are out, on purpose</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Engine</th>
+<th>Why not</th>
+<th>What happens if you open one</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>DuckDB</strong></td>
+<td><code>libduckdb-sys</code> compiles the DuckDB C++ engine with the NDK. It would add roughly 60–100 MB to every APK — larger than the rest of the app</td>
+<td>The connection is listed and refused with a clear message</td>
+</tr>
+<tr>
+<td><strong>Oracle</strong></td>
+<td>Oracle Instant Client has no Android build, so there is nothing to link against</td>
+<td>Same: listed, refused, with the reason</td>
+</tr>
+</tbody>
+</table></div>
+<p>Both remain on the desktop, where they cost nothing extra. Oracle connections on a phone go through <strong>server mode</strong>
+instead: point the phone at a DB Desk server on the machine that has the client.</p>
+<p>Everything else is in: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB, Redis, ClickHouse, Cassandra, SQLite, HTTP/REST,
+MCP, and SSH tunnels (<code>russh</code> is pure Rust).</p>
+<h2 id="what-has-to-be-true-for-this-to-build">What has to be true for this to build</h2>
+<ol>
+<li><code>duckdb</code> and <code>oracle</code> become <strong>optional Cargo features</strong> (<code>duckdb</code>, <code>oracle</code>), on by default on desktop and off for
+   Android. Today they are unconditional dependencies in <code>src-sidecar/Cargo.toml</code>.</li>
+<li>Their code paths are gated with <code>#[cfg(feature = …)]</code>, and an attempt to open one of those connections returns a
+   sentence — not a panic and not a silent empty grid.</li>
+<li>The sidecar cross-compiles for <code>aarch64-linux-android</code>, is packaged with the APK, started at launch, and stopped
+   when the app is closed.</li>
+<li>File engines (SQLite) open <strong>inside the app's storage directory</strong> — Android does not hand an app arbitrary paths.</li>
+<li>The UI is adapted for touch (no hover, no keyboard shortcuts) after the engines work, not before.</li>
+</ol>
+<h2 id="status">Status</h2>
+<p>Phase 1 target: SQLite and PostgreSQL end to end in an installable APK, with no server anywhere. Steps 1–3 above are
+the work; this page records the decision so it is not reopened as a surprise.</p>
+      <p class="docs-edit"><a href="https://github.com/DBDesk/dbdesk-app/blob/main/docs/android.md" target="_blank" rel="noopener">Edit this page on GitHub</a></p>
+    </article>
+    <aside class="docs-toc"><p class="docs-toc-title">On this page</p><a class="docs-toc-l2" href="#two-engines-are-out-on-purpose">Two engines are out, on purpose</a><a class="docs-toc-l2" href="#what-has-to-be-true-for-this-to-build">What has to be true for this to build</a><a class="docs-toc-l2" href="#status">Status</a></aside>
+  </div>
+</main>
+<footer>
+  <div class="wrap foot">
+    <div class="foot-brand">
+      <svg style="color:var(--primary)"><use href="#i-mark"/></svg>
+      <span>DB Desk · dbdesk.app — a native database browser for macOS, Windows and Linux</span>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/DBDesk/dbdesk-app" target="_blank" rel="noopener">Source</a>
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="https://github.com/DBDesk/dbdesk-app/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="/security/">Security</a>
+      <a href="https://github.com/DBDesk/dbdesk-app/issues" target="_blank" rel="noopener">Issues</a>
+    </div>
+    <div>© <span id="year">2026</span> DB Desk</div>
+  </div>
+</footer>
+
+</body>
+</html>
