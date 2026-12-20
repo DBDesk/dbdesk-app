@@ -56,6 +56,7 @@ PAGES = [
      "Security"),
     ("development", "development.md", "Build from source, run the suite, package.", "Development"),
     ("signing", "signing.md", "Sign and notarize a release.", "Signing"),
+    ("android", "android.md", "DB Desk on a phone: the same sidecar, and two engines left out on purpose.", "Android"),
     ("troubleshooting", "troubleshooting.md", "Symptom, cause, fix.", "Troubleshooting"),
 ]
 
