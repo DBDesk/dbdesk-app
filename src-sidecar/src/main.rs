@@ -26,6 +26,7 @@ mod panels;
 mod gateway;
 mod mutate;
 mod nosql;
+#[cfg(feature = "oracle")]
 mod oracle;
 mod rest_http;
 mod server_mode;
