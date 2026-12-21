@@ -23,7 +23,7 @@
     "category": "DeveloperTool",
     "shortDescription": "DB Desk on a phone: the same sidecar, with no server",
     "resources": [
-      "../sidecar/dbdesk-sidecar"
+      "sidecar/dbdesk-sidecar"
     ]
   },
   "plugins": {}
