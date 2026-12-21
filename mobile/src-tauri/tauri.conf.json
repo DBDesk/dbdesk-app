@@ -21,7 +21,10 @@
   "bundle": {
     "active": true,
     "category": "DeveloperTool",
-    "shortDescription": "Client for your DB Desk server"
+    "shortDescription": "DB Desk on a phone: the same sidecar, with no server",
+    "resources": [
+      "../sidecar/dbdesk-sidecar"
+    ]
   },
   "plugins": {}
 }
