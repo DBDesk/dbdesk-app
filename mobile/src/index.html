@@ -39,6 +39,12 @@
   <p class="hint">The address is remembered on this device. Database credentials stay on the server; nothing is stored here.</p>
 </form>
 <script>
+  // On the phone the sidecar is inside the APK: this page is only what the webview shows until it answers.
+  // The Rust side waits for the port and then navigates too, but that runs before this page has loaded and can be
+  // lost — this is the path that always fires, once the document is really here.
+  if (window.__TAURI_INTERNALS__) {
+    location.replace('http://127.0.0.1:8975/');
+  }
   const KEY = 'dbdesk.server';
   const input = document.getElementById('u');
   const error = document.getElementById('e');
