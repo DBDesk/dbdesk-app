@@ -69,6 +69,14 @@ jobs:
           fi
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
+      - name: Build the sidecar for Android
+        run: |
+          # No DuckDB, no Oracle: 38 MB instead of 100+ MB, and Instant Client has no Android build anyway.
+          bash scripts/build-sidecar-android.sh
+          mkdir -p mobile/sidecar
+          cp src-sidecar/target/aarch64-linux-android/release/dbdesk-sidecar mobile/sidecar/dbdesk-sidecar
+          ls -la mobile/sidecar
+
       - name: Install the Tauri CLI
         run: |
           npm --prefix mobile install --no-audit --no-fund
