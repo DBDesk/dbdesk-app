@@ -22,7 +22,8 @@ struct Sidecar(Mutex<Option<Child>>);
 fn start_sidecar(app: &tauri::App) -> Result<Child, String> {
     let resource = app
         .path()
-        .resolve("dbdesk-sidecar", tauri::path::BaseDirectory::Resource)
+        // the path is the one bundle.resources names: resources keep their relative path under Resource
+        .resolve("sidecar/dbdesk-sidecar", tauri::path::BaseDirectory::Resource)
         .map_err(|error| format!("sidecar resource: {error}"))?;
     let data = app.path().app_data_dir().map_err(|error| format!("app data dir: {error}"))?;
 
