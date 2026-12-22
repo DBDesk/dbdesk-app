@@ -366,4 +366,14 @@ body,
   input[type='radio'] {
     min-width: 24px;
   }
+  /* Grid cells are 11px on a desktop and stay 11px whatever the body font says: Tailwind sizes are in px. A row you
+     cannot read or hit is not a row, so on touch they get 13px and a 36px line. */
+  .dbd-cell-inner {
+    min-height: 36px;
+    font-size: 13px;
+    line-height: 36px;
+  }
+  .dbd-cell {
+    vertical-align: middle;
+  }
 }
