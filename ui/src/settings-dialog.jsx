@@ -555,13 +555,13 @@ export default function SettingsDialog({ open, onClose, version }) {
               />
             </div>
           </div>
-          <nav className="max-h-[34vh] min-h-0 flex-none overflow-auto px-2.5 py-2 sm:max-h-none sm:flex-1">
+          <nav className="flex shrink-0 flex-row gap-1 overflow-x-auto px-2.5 py-2 sm:min-h-0 sm:flex-1 sm:flex-col sm:gap-0 sm:overflow-y-auto sm:px-2.5">
             {groups.map((group) => (
-              <div key={group} className="mb-3.5 last:mb-0">
-                <div className="px-2 pb-1 text-[9.5px] font-semibold tracking-[0.08em] text-(--ui-text-tertiary) uppercase">
+              <div key={group} className="flex shrink-0 flex-row gap-1 sm:mb-3.5 sm:block sm:last:mb-0">
+                <div className="hidden px-2 pb-1 text-[9.5px] font-semibold tracking-[0.08em] text-(--ui-text-tertiary) uppercase sm:block">
                   {group}
                 </div>
-                <div className="flex flex-col gap-0.5">
+                <div className="flex flex-row gap-1 sm:flex-col sm:gap-0.5">
                   {visiblePages
                     .filter((entry) => entry.group === group)
                     .map((entry) => (
@@ -571,7 +571,7 @@ export default function SettingsDialog({ open, onClose, version }) {
                         onClick={() => setPage(entry.id)}
                         aria-current={page === entry.id ? 'page' : undefined}
                         className={cn(
-                          'flex h-11 w-full cursor-pointer items-center gap-2.5 rounded-[6px] border-0 px-2 text-left text-[14px] transition-colors sm:h-auto sm:py-1.5 sm:text-[12px]',
+                          'flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-[6px] border-0 px-3 text-left text-[13px] whitespace-nowrap transition-colors sm:h-auto sm:w-full sm:gap-2.5 sm:px-2 sm:py-1.5 sm:text-[12px]',
                           page === entry.id
                             ? 'bg-background font-medium text-(--ui-text) shadow-[inset_0_0_0_1px_var(--ui-stroke-secondary)]'
                             : 'bg-transparent text-(--ui-text-secondary) hover:bg-background hover:text-(--ui-text)'

@@ -360,6 +360,7 @@ body,
   [role='switch'],
   [role='checkbox'] {
     min-height: 40px;
+    min-width: 40px;
   }
   input[type='checkbox'],
   input[type='radio'] {
