@@ -69,6 +69,12 @@ jobs:
           fi
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
+      - name: Build the UI the sidecar embeds
+        run: |
+          npm --prefix ui ci --no-audit --no-fund
+          npm --prefix ui run build
+          ls ui/dist | head -5
+
       - name: Install the Tauri CLI
         run: |
           npm --prefix mobile install --no-audit --no-fund

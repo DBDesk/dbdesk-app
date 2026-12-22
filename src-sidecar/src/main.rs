@@ -2121,6 +2121,17 @@ fn api_routes(app: App) -> Router {
 
 // --------------------------------------------------------------------------- the window itself
 
+/// The UI, compiled into the binary.
+///
+/// The desktop ships ui/ next to the sidecar and reads it from disk. A phone has no such directory — and its APK
+/// assets are not files at all — so the same files are embedded here and served from memory when the directory is
+/// missing. That is what makes one sidecar work for both.
+static EMBEDDED_UI: include_dir::Dir<'static> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/../ui/dist");
+
+fn embedded_file(path: &str) -> Option<&'static [u8]> {
+    EMBEDDED_UI.get_file(path).map(|file| file.contents())
+}
+
 /// Where the built UI sits. The bundle puts it beside the binary; development has it in `ui/dist`.
 fn ui_dir() -> std::path::PathBuf {
     if let Ok(explicit) = std::env::var("DBDESK_UI_DIR") {
@@ -2174,7 +2185,17 @@ async fn static_file(uri: axum::http::Uri) -> Response {
         path = path.join("index.html");
     }
     if !path.is_file() {
+        // A build with no UI directory (the phone) answers from the copy compiled into the binary.
+        if let Some(bytes) = embedded_file(requested) {
+            return ([(header::CONTENT_TYPE, content_type(&path))], bytes).into_response();
+        }
         // a single-page app: an unknown route is the app, not a 404
+        if let Some(bytes) = embedded_file("index.html") {
+            let index = root.join("index.html");
+            if !index.is_file() {
+                return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], bytes).into_response();
+            }
+        }
         let index = root.join("index.html");
         if !index.is_file() {
             return (
