@@ -22,6 +22,22 @@ pub const FILE_KINDS: [&str; 2] = ["sqlite", "duckdb"];
 pub const URL_KINDS: [&str; 3] = ["mcp", "http", "libsql"];
 
 /// The user each engine is usually reached as, when the form left it blank.
+/// A number from a form, which is not the same thing as a number from JSON.
+///
+/// An `<input type="number">` is a string in the browser until something converts it, so the draft arrives as
+/// `"5435"`. `Value::as_i64` returns None for that and every one of these fields silently kept its old value —
+/// changing the port and pressing Save looked like the port refusing to change.
+fn as_number(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            trimmed.parse::<i64>().ok().or_else(|| trimmed.parse::<f64>().ok().map(|float| float as i64))
+        }
+        _ => None,
+    }
+}
+
 pub fn default_user(kind: &str) -> &'static str {
     match kind {
         "postgres" => "postgres",
@@ -167,7 +183,7 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
         0
     } else {
         body.get("port")
-            .and_then(Value::as_i64)
+            .and_then(as_number)
             .or_else(|| existing.map(|connection| connection.port).filter(|port| *port > 0))
             .unwrap_or_else(|| default_port(&kind))
     };
@@ -282,7 +298,7 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
     connection.http_headers = pick(body, existing, "http_headers");
     connection.http_timeout = body
         .get("http_timeout")
-        .and_then(Value::as_i64)
+        .and_then(as_number)
         .or_else(|| existing.map(|connection| connection.http_timeout).filter(|timeout| *timeout > 0))
         .unwrap_or(30)
         .clamp(5, 120);
@@ -335,7 +351,7 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
     };
     connection.redis_db = body
         .get("redis_db")
-        .and_then(Value::as_i64)
+        .and_then(as_number)
         .or_else(|| existing.map(|connection| connection.redis_db))
         .unwrap_or(0);
     connection.ssh_key = if is_file || is_url { String::new() } else { pick(body, existing, "ssh_key") };
@@ -343,8 +359,9 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
     connection.ssh_user = pick(body, existing, "ssh_user");
     connection.ssh_port = body
         .get("ssh_port")
-        .and_then(Value::as_u64)
-        .map(|port| port.min(u16::MAX as u64) as u16)
+        .and_then(as_number)
+        .filter(|port| *port > 0)
+        .map(|port| port.min(u16::MAX as i64) as u16)
         .or_else(|| existing.map(|c| c.ssh_port))
         .unwrap_or(0);
     if is_file || is_url {
@@ -356,7 +373,7 @@ pub fn prepare(existing: Option<&Connection>, body: &Map<String, Value>) -> Resu
         connection.tunnel_env = pick(body, existing, "tunnel_env");
         connection.tunnel_timeout = body
             .get("tunnel_timeout")
-            .and_then(Value::as_i64)
+            .and_then(as_number)
             .or_else(|| existing.map(|c| c.tunnel_timeout).filter(|timeout| *timeout > 0))
             .unwrap_or(25)
             .clamp(5, 120);
@@ -581,6 +598,18 @@ mod tests {
         assert_eq!(saved["user"], json!("postgres"));
         assert_eq!(saved["port"], json!(5432));
         assert_eq!(saved["host"], json!("127.0.0.1"));
+    }
+
+    #[test]
+    fn a_port_typed_in_the_form_saves_even_though_it_arrives_as_a_string() {
+        // an <input type="number"> sends "5435", not 5435
+        let (_dir, mut store) = store();
+        let saved = save(&mut store, &body(json!({"name": "Local", "kind": "postgres", "dbname": "demo"}))).expect("saved");
+        let id = saved["id"].as_str().unwrap_or_default().to_string();
+        let saved = save(&mut store, &body(json!({"id": id, "kind": "postgres", "dbname": "demo", "port": "5435"}))).expect("saved");
+        assert_eq!(saved["port"], json!(5435));
+        let saved = save(&mut store, &body(json!({"id": id, "kind": "postgres", "dbname": "demo", "ssh_port": "2222"}))).expect("saved");
+        assert_eq!(saved["ssh_port"], json!(2222));
     }
 
     #[test]
