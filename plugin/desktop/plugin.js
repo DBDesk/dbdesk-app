@@ -5273,9 +5273,13 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
     }
   }
 
+  // An <input type="number"> hands back a string. Sending "5435" to a backend that reads a JSON number meant the
+  // field was ignored and the saved value stayed 5434 — the port appeared to refuse to change.
+  const NUMBER_FIELDS = new Set(['port', 'ssh_port', 'http_timeout', 'tunnel_timeout', 'redis_db'])
   const set = (key) => (event) => {
     const raw = event && event.target ? event.target.value : event
-    const value = CODE_FIELDS.has(key) ? straightenPunctuation(raw) : raw
+    const text = CODE_FIELDS.has(key) ? straightenPunctuation(raw) : raw
+    const value = NUMBER_FIELDS.has(key) && text !== '' && Number.isFinite(Number(text)) ? Number(text) : text
     onDraft({ ...draft, [key]: value })
   }
 
