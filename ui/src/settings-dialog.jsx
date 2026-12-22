@@ -99,12 +99,12 @@ function Row({ label, hint, children }) {
   return (
     <div className="flex flex-wrap items-start gap-x-6 gap-y-2 border-b border-(--ui-stroke-secondary) px-4 py-3.5 last:border-b-0">
       <div className="min-w-0 flex-1 basis-[220px]">
-        <div className="text-[12.5px] leading-4 font-medium">{label}</div>
+        <div className="text-[14px] leading-5 font-medium sm:text-[12.5px] sm:leading-4">{label}</div>
         {hint ? (
-          <div className="mt-1 text-[11px] leading-4 text-(--ui-text-tertiary)">{hint}</div>
+          <div className="mt-1 text-[12.5px] leading-4 text-(--ui-text-tertiary) sm:text-[11px]">{hint}</div>
         ) : null}
       </div>
-      <div className="flex max-w-full flex-wrap items-center justify-end gap-2">{children}</div>
+      <div className="flex max-w-full flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:justify-start">{children}</div>
     </div>
   )
 }
@@ -522,19 +522,19 @@ export default function SettingsDialog({ open, onClose, version }) {
 
   return (
     <>
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-3 backdrop-blur-[2px]">
+    <div className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/40 p-0 backdrop-blur-[2px] sm:items-center sm:p-3">
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
-        className="flex h-[min(90vh,840px)] w-full max-w-[1000px] overflow-hidden rounded-[10px] border border-(--ui-stroke-secondary) bg-background shadow-2xl">
-        <aside className="flex w-[232px] shrink-0 flex-col border-r border-(--ui-stroke-secondary) bg-(--ui-bg-secondary)">
+        className="flex h-[100dvh] w-full flex-col overflow-hidden border-0 bg-background sm:h-[min(90vh,840px)] sm:max-w-[1000px] sm:flex-row sm:rounded-[10px] sm:border sm:border-(--ui-stroke-secondary) sm:shadow-2xl">
+        <aside className="flex w-full shrink-0 flex-col border-b border-(--ui-stroke-secondary) bg-(--ui-bg-secondary) sm:w-[232px] sm:border-r sm:border-b-0">
           <div className="px-2.5 pt-3">
             <button
               type="button"
               onClick={onClose}
-              className="flex w-full cursor-pointer items-center gap-2 rounded-[6px] border-0 bg-transparent px-2 py-1.5 text-left text-[12px] text-(--ui-text-secondary) hover:bg-background hover:text-(--ui-text)"
+              className="flex h-10 w-full cursor-pointer items-center gap-2 rounded-[6px] border-0 bg-transparent px-2 text-left text-[14px] text-(--ui-text-secondary) hover:bg-background hover:text-(--ui-text) sm:h-auto sm:py-1.5 sm:text-[12px]"
             >
               <Codicon name="arrow-left" className="text-[13px]" />
               Back to app
@@ -551,11 +551,11 @@ export default function SettingsDialog({ open, onClose, version }) {
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search"
                 aria-label="Search settings"
-                className="h-8 w-full rounded-[6px] border border-(--ui-stroke-secondary) bg-background pr-2 pl-7 text-[12px] outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60"
+                className="h-11 w-full rounded-[6px] border border-(--ui-stroke-secondary) bg-background pr-2 pl-7 text-base outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60 sm:h-8 sm:text-[12px]"
               />
             </div>
           </div>
-          <nav className="min-h-0 flex-1 overflow-auto px-2.5 py-2">
+          <nav className="max-h-[34vh] min-h-0 flex-none overflow-auto px-2.5 py-2 sm:max-h-none sm:flex-1">
             {groups.map((group) => (
               <div key={group} className="mb-3.5 last:mb-0">
                 <div className="px-2 pb-1 text-[9.5px] font-semibold tracking-[0.08em] text-(--ui-text-tertiary) uppercase">
@@ -571,7 +571,7 @@ export default function SettingsDialog({ open, onClose, version }) {
                         onClick={() => setPage(entry.id)}
                         aria-current={page === entry.id ? 'page' : undefined}
                         className={cn(
-                          'flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] border-0 px-2 py-1.5 text-left text-[12px] transition-colors',
+                          'flex h-11 w-full cursor-pointer items-center gap-2.5 rounded-[6px] border-0 px-2 text-left text-[14px] transition-colors sm:h-auto sm:py-1.5 sm:text-[12px]',
                           page === entry.id
                             ? 'bg-background font-medium text-(--ui-text) shadow-[inset_0_0_0_1px_var(--ui-stroke-secondary)]'
                             : 'bg-transparent text-(--ui-text-secondary) hover:bg-background hover:text-(--ui-text)'
@@ -593,15 +593,15 @@ export default function SettingsDialog({ open, onClose, version }) {
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col">
-          <header className="flex shrink-0 items-start gap-3 px-7 pt-6 pb-5">
+          <header className="flex shrink-0 items-start gap-2 px-4 pt-3 pb-3 sm:gap-3 sm:px-7 sm:pt-6 sm:pb-5">
             <div className="min-w-0 flex-1">
-              <h2 className="text-[19px] font-semibold tracking-[-0.01em]">Preferences</h2>
+              <h2 className="text-[17px] font-semibold tracking-[-0.01em] sm:text-[19px]">Preferences</h2>
               <p className="mt-1 text-[12px] text-(--ui-text-tertiary)">{current.description}</p>
             </div>
             <button
               type="button"
               onClick={() => void openExternal(`${REPO_URL}/issues`)}
-              className="mt-1 flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11.5px] text-(--ui-text-tertiary) underline-offset-2 hover:text-(--ui-text) hover:underline"
+              className="mt-1 hidden cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11.5px] text-(--ui-text-tertiary) underline-offset-2 hover:text-(--ui-text) hover:underline sm:flex"
             >
               Help &amp; feedback
               <Codicon name="link-external" className="text-[11px]" />
@@ -611,7 +611,7 @@ export default function SettingsDialog({ open, onClose, version }) {
             </Button>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-auto px-7">
+          <div className="min-h-0 flex-1 overflow-auto px-4 sm:px-7">
             <div className="flex max-w-[640px] flex-col gap-7 pb-8">
               {page === 'general' ? (
                 <Section title="General">

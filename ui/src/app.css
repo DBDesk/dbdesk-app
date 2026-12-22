@@ -348,3 +348,21 @@ body,
     padding-right: env(safe-area-inset-right);
   }
 }
+
+/* On touch, every control is a finger target: 40px is the floor below which Android's own guideline says people
+   miss. Applies only where there is no fine pointer, so the desktop keeps its density. */
+@media (pointer: coarse) {
+  button,
+  input,
+  select,
+  textarea,
+  [role='button'],
+  [role='switch'],
+  [role='checkbox'] {
+    min-height: 40px;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    min-width: 24px;
+  }
+}
