@@ -303,3 +303,30 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .dbd-horse { animation: dbd-horse-still 900ms var(--dbd-ease) both !important; }
 }
+
+/* ------------------------------------------------------------------------- */
+/* Android: the same UI in a phone window                                     */
+/* ------------------------------------------------------------------------- */
+
+/* The viewport unit on a phone is not the window: browser chrome and the system bars come and go. dvh is the height
+   actually visible, and 100% alone leaves the page short with a dead band under the content — which is what the
+   first Android screenshot showed. */
+@supports (height: 100dvh) {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+  }
+}
+
+/* Touch has no hover and no modifier keys: text one notch larger, and targets that do not need a stylus. */
+@media (pointer: coarse) {
+  body {
+    font-size: 14px;
+  }
+  .dbd-tree-toggle,
+  .dbd-toolbar button,
+  .dbd-menu-item {
+    min-height: 40px;
+  }
+}
