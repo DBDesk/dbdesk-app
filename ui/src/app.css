@@ -348,3 +348,34 @@ body,
     padding-right: env(safe-area-inset-right);
   }
 }
+
+/* On touch, every control is a finger target: 40px is the floor below which Android's own guideline says people
+   miss. Applies only where there is no fine pointer, so the desktop keeps its density. */
+@media (pointer: coarse) {
+  /* Not the p-0 ones: a text link inside a 28px status bar is not a button to hit from across the room, and forcing
+     40px on it pushes the bar out of shape. */
+  button:not(.p-0),
+  input,
+  select,
+  textarea,
+  [role='button'],
+  [role='switch'],
+  [role='checkbox'] {
+    min-height: 40px;
+    min-width: 40px;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    min-width: 24px;
+  }
+  /* Grid cells are 11px on a desktop and stay 11px whatever the body font says: Tailwind sizes are in px. A row you
+     cannot read or hit is not a row, so on touch they get 13px and a 36px line. */
+  .dbd-cell-inner {
+    min-height: 36px;
+    font-size: 13px;
+    line-height: 36px;
+  }
+  .dbd-cell {
+    vertical-align: middle;
+  }
+}

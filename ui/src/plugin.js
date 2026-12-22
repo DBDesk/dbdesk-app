@@ -6607,7 +6607,10 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
             : null,
           jsxs('div', {
             key: 'actions',
-            className: 'mt-auto flex items-center gap-2 border-t border-(--ui-stroke-secondary) pt-3',
+            // A phone scrolls this form for a long time; the buttons follow the last field and are gone. Sticky keeps
+            // Test/Save/Delete at the bottom edge while the fields scroll under them.
+            className:
+              'mt-auto flex items-center gap-2 border-t border-(--ui-stroke-secondary) pt-3 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-4 max-sm:bg-background max-sm:px-4 max-sm:pb-2',
             children: [
               jsx(Button, {
                 variant: 'secondary',
@@ -7742,7 +7745,11 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
   const [dbVersion, setDbVersion] = useState(0)
   const [dbMap, setDbMap] = useState(readDbMap)
   const [labelsOpen, setLabelsOpen] = useState(false)
-  const [treeOpen, setTreeOpen] = useState(false)
+  // Below 768px the table list is a drawer behind ☰. The workspace opened with the drawer shut and a sentence
+  // telling people to pick a table from a list they could not see; open it when there is room for the drawer.
+  const [treeOpen, setTreeOpen] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  )
   const [pending, setPending] = useState(null)
   const [aiOpen, setAiOpen] = useState(false)
   const [openIds, setOpenIds] = useState(() => {
@@ -10343,6 +10350,7 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
                 variant: 'ghost',
                 size: 'sm',
                 title: `Close all connections (${openIds.length})`,
+                className: 'dbd-sm-hide',
                 onClick: closeAllConnections,
                 children: jsx(Codicon, { name: 'close-all' })
               })
@@ -10371,6 +10379,7 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
                     variant: 'ghost',
                     size: 'icon-xs',
                     title: 'Open database…',
+                    className: 'dbd-sm-hide',
                     onClick: () => {
                       setOpenDbQuery('')
                       setOpenDbSelected(activeDb)

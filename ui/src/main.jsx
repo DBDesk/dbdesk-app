@@ -85,7 +85,7 @@ const KIND_LABELS = {
 
 function StatusBar({ connection, failed }) {
   return (
-    <div className="flex h-7 shrink-0 items-center gap-3 border-t border-(--ui-stroke-secondary) bg-(--ui-bg-sidebar) px-3 text-[10.5px] text-(--ui-text-tertiary)">
+    <div className="flex h-8 shrink-0 items-center gap-3 border-t border-(--ui-stroke-secondary) bg-(--ui-bg-sidebar) px-3 text-[12px] text-(--ui-text-tertiary) sm:h-7 sm:text-[10.5px]">
       <span className="flex items-center gap-1.5">
         <span
           className={
