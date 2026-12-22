@@ -452,17 +452,19 @@ export default function Launcher({
             <Codicon name="cloud-download" />
             Import
           </button>
-          <button
-            type="button"
-            onClick={onNew}
-            className={cn(
-              'flex h-10 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary) sm:h-8',
-              'bg-(--ui-bg-secondary) px-3 text-sm font-medium hover:bg-(--ui-bg-quaternary) sm:text-xs'
-            )}
-          >
-            <Codicon name="add" />
-            New connection
-          </button>
+          {connections.length ? (
+            <button
+              type="button"
+              onClick={onNew}
+              className={cn(
+                'flex h-10 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary) sm:h-8',
+                'bg-(--ui-bg-secondary) px-3 text-sm font-medium hover:bg-(--ui-bg-quaternary) sm:text-xs'
+              )}
+            >
+              <Codicon name="add" />
+              New connection
+            </button>
+          ) : null}
         </div>
 
         {resume ? (
@@ -589,10 +591,10 @@ export default function Launcher({
         {loading ? (
           <div className="px-1 py-8 text-xs text-(--ui-text-tertiary)">Loading connections…</div>
         ) : !connections.length ? (
-          <div className="flex flex-col items-center gap-3 rounded-[6px] border border-dashed border-(--ui-stroke-secondary) px-6 py-14">
+          <div className="flex flex-col items-center gap-3 rounded-[6px] border border-dashed border-(--ui-stroke-secondary) px-4 py-8 text-center sm:px-6 sm:py-14">
             <Codicon name="database" className="text-2xl text-(--ui-text-tertiary)" />
             <div className="text-[13px] font-medium">No connections yet</div>
-            <div className="text-[11.5px] text-(--ui-text-tertiary)">
+            <div className="text-[13px] leading-5 text-(--ui-text-tertiary) sm:text-[11.5px] sm:leading-4">
               Add PostgreSQL, MySQL/MariaDB, SQL Server, ClickHouse, MongoDB, Redis/Valkey or a
               local SQLite file.
             </div>
@@ -669,8 +671,8 @@ export default function Launcher({
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-2 pt-1 text-[10.5px] text-(--ui-text-meta)">
-          <span>Credentials are encrypted on this Mac. Connections never leave the machine.</span>
+        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11.5px] text-(--ui-text-meta) sm:text-[10.5px]">
+          <span>Credentials are encrypted on this device. Connections never leave it.</span>
 
         </div>
       </div>
