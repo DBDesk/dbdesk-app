@@ -51,3 +51,8 @@ tempfile = "3"
 default = ["duckdb", "oracle"]
 duckdb = ["dep:duckdb"]
 oracle = ["dep:oracle"]
+
+[lib]
+name = "dbdesk_sidecar"
+# the same source as the binary: the mobile app links this in-process, the desktop runs it as a process
+path = "src/main.rs"

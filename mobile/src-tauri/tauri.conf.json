@@ -21,10 +21,7 @@
   "bundle": {
     "active": true,
     "category": "DeveloperTool",
-    "shortDescription": "DB Desk on a phone: the same sidecar, with no server",
-    "resources": [
-      "sidecar/dbdesk-sidecar"
-    ]
+    "shortDescription": "DB Desk on a phone: the same sidecar, with no server"
   },
   "plugins": {}
 }
