@@ -352,7 +352,9 @@ body,
 /* On touch, every control is a finger target: 40px is the floor below which Android's own guideline says people
    miss. Applies only where there is no fine pointer, so the desktop keeps its density. */
 @media (pointer: coarse) {
-  button,
+  /* Not the p-0 ones: a text link inside a 28px status bar is not a button to hit from across the room, and forcing
+     40px on it pushes the bar out of shape. */
+  button:not(.p-0),
   input,
   select,
   textarea,
