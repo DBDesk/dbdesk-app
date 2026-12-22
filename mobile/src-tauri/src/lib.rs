@@ -15,11 +15,14 @@ const PORT: u16 = 8975;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().setup(|app| {
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init()).setup(|app| {
         let data = app.path().app_data_dir().map_err(|error| format!("app data dir: {error}"))?;
         std::fs::create_dir_all(&data).map_err(|error| format!("create data dir: {error}"))?;
         // The sidecar reads DBDESK_HOME; on a phone that is the only place it may write.
         std::env::set_var("DBDESK_HOME", &data);
+        // No xdg-open on Android, and a browser it cannot start would leave OAuth waiting forever: the page asks
+        // the shell to open the authorization URL instead (opener plugin → system browser intent).
+        std::env::set_var("DBDESK_NO_BROWSER", "1");
 
         // Android forbids executing a binary from app storage, so the backend runs inside this process — the same
         // library the desktop binary is built from. No copy, no chmod, no exec, no SELinux to argue with.

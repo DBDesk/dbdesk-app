@@ -5255,8 +5255,10 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
     setMcpBusy(true)
     setErr('')
     try {
-      await call('/mcp/authorize', { method: 'POST', body: { url } })
+      const started = await call('/mcp/authorize', { method: 'POST', body: { url } })
       setTest(null)
+      // A phone has no browser for the sidecar to launch — the app shell opens the page itself.
+      if (started && started.auth_url) await openAuthUrl(started.auth_url)
     } catch (error) {
       setErr(errText(error))
     } finally {
@@ -6317,7 +6319,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
                         }),
                         // Picking beats typing a path, but only the desktop window can open a native picker; in a
                         // browser tab the field stays a plain input.
-                        typeof window !== 'undefined' && window.__TAURI_INTERNALS__
+                        typeof window !== 'undefined' && window.__TAURI_INTERNALS__ && !dbdOnAndroid()
                           ? jsx(Button, {
                               key: 'pick',
                               variant: 'outline',
@@ -7685,14 +7687,39 @@ function ViewSwitcher({ tab, onTab, kind }) {
  * Ask the desktop shell for a path. The dialog plugin is desktop-only: in a browser tab there is no native picker
  * and no absolute path to give the engine, so the caller keeps its plain text field and this resolves to ''.
  */
+/** True inside the Android app: the dialog plugin is not in that build, and a picked file is a content:// URI the
+ * sidecar could not open as a path. The field stays a plain text input there. */
+function dbdOnAndroid() {
+  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '')
+}
+
 async function pickFilePath(title) {
-  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return ''
+  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__ || dbdOnAndroid()) return ''
   try {
     const { open } = await import('@tauri-apps/plugin-dialog')
     const picked = await open({ multiple: false, directory: false, title })
     return typeof picked === 'string' ? picked : ''
   } catch {
     return ''
+  }
+}
+
+/**
+ * Open an MCP authorization page in the system browser from inside the app shell.
+ *
+ * The sidecar opens the browser with open/xdg-open, which does not exist on a phone — the flow then sat on
+ * "Waiting for the browser…" until it timed out. In the packaged app the shell has the opener plugin, which on
+ * Android is the browser intent. A plain browser tab is left to the backend, as before.
+ */
+async function openAuthUrl(url) {
+  if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return false
+  if (!/^https:\/\//i.test(String(url))) return false
+  try {
+    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    await openUrl(url)
+    return true
+  } catch {
+    return false
   }
 }
 

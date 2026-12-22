@@ -335,6 +335,7 @@ fn spawn_server(app: &AppHandle, port: u16, home: &Path) -> Child {
             .env("PORT", port.to_string())
             .env("HOST", "127.0.0.1")
             .env("DBDESK_HOME", home)
+            .env("DBDESK_NO_BROWSER", "1")
             .spawn()
             .unwrap_or_else(|error| panic!("could not start {}: {error}", path.display()));
     }
@@ -346,6 +347,7 @@ fn spawn_server(app: &AppHandle, port: u16, home: &Path) -> Child {
                 .env("PORT", port.to_string())
                 .env("HOST", "127.0.0.1")
                 .env("DBDESK_HOME", home)
+                .env("DBDESK_NO_BROWSER", "1")
                 .spawn()
                 .unwrap_or_else(|error| {
                     panic!("could not start {}: {error}", candidate.display())
@@ -367,6 +369,7 @@ fn spawn_server(app: &AppHandle, port: u16, home: &Path) -> Child {
         .env("PORT", port.to_string())
         .env("HOST", "127.0.0.1")
         .env("DBDESK_HOME", home)
+        .env("DBDESK_NO_BROWSER", "1")
         .spawn()
         .unwrap_or_else(|error| panic!("could not run {python} {}: {error}", app_py.display()))
 }
