@@ -7742,7 +7742,11 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
   const [dbVersion, setDbVersion] = useState(0)
   const [dbMap, setDbMap] = useState(readDbMap)
   const [labelsOpen, setLabelsOpen] = useState(false)
-  const [treeOpen, setTreeOpen] = useState(false)
+  // Below 768px the table list is a drawer behind ☰. The workspace opened with the drawer shut and a sentence
+  // telling people to pick a table from a list they could not see; open it when there is room for the drawer.
+  const [treeOpen, setTreeOpen] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  )
   const [pending, setPending] = useState(null)
   const [aiOpen, setAiOpen] = useState(false)
   const [openIds, setOpenIds] = useState(() => {
@@ -10343,6 +10347,7 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
                 variant: 'ghost',
                 size: 'sm',
                 title: `Close all connections (${openIds.length})`,
+                className: 'dbd-sm-hide',
                 onClick: closeAllConnections,
                 children: jsx(Codicon, { name: 'close-all' })
               })
@@ -10371,6 +10376,7 @@ export function DbDesk({ onHome, onCloseAll, onConnectFailed, startNew = false, 
                     variant: 'ghost',
                     size: 'icon-xs',
                     title: 'Open database…',
+                    className: 'dbd-sm-hide',
                     onClick: () => {
                       setOpenDbQuery('')
                       setOpenDbSelected(activeDb)
