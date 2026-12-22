@@ -330,3 +330,21 @@ body {
     min-height: 40px;
   }
 }
+
+/* Phone cutouts. Tauri draws edge-to-edge, so the window starts at y=0 behind the status bar and the camera hole; the
+   page has to keep its first row clear of them itself. viewport-fit=cover (index.html) is what makes these insets
+   report a real number. Border-box so the padding does not push the page taller than the screen. */
+html,
+body,
+#root {
+  box-sizing: border-box;
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  #root {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+}
