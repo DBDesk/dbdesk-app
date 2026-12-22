@@ -407,14 +407,14 @@ export default function Launcher({
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto bg-background text-foreground">
-      <div className="mx-auto flex w-full max-w-[2100px] flex-col gap-5 px-6 py-10 lg:px-10 xl:px-14 2xl:py-14">
-        <div className="flex items-center gap-3">
+      <div className="mx-auto flex w-full max-w-[2100px] flex-col gap-4 px-4 py-5 sm:gap-5 sm:px-6 sm:py-10 lg:px-10 xl:px-14 2xl:py-14">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <span className="flex size-11 items-center justify-center rounded-[10px] bg-primary/10 text-primary">
             <Codicon name="database" className="text-xl" />
           </span>
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold tracking-tight">DB Desk</h1>
-            <p className="text-[11.5px] text-(--ui-text-tertiary)">
+            <h1 className="whitespace-nowrap text-lg font-semibold tracking-tight">DB Desk</h1>
+            <p className="text-[12px] text-(--ui-text-tertiary) sm:text-[11.5px]">
               Choose a connection to open
             </p>
           </div>
@@ -424,7 +424,7 @@ export default function Launcher({
             onClick={onSettings}
             title={`Settings (${chord(',')})`}
             className={cn(
-              'flex size-8 items-center justify-center rounded-[4px] border border-(--ui-stroke-secondary)',
+              'flex size-10 items-center justify-center rounded-[4px] border border-(--ui-stroke-secondary) sm:size-8',
               'bg-transparent text-(--ui-text-secondary) hover:bg-(--ui-bg-secondary)'
             )}
           >
@@ -434,8 +434,8 @@ export default function Launcher({
             type="button"
             onClick={() => setSetupOpen(true)}
             className={cn(
-              'flex h-8 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary)',
-              'bg-transparent px-3 text-xs font-medium hover:bg-(--ui-bg-secondary)'
+              'flex h-10 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary) sm:h-8',
+              'bg-transparent px-3 text-sm font-medium hover:bg-(--ui-bg-secondary) sm:text-xs'
             )}
           >
             <Codicon name="sparkle" className="text-primary" />
@@ -445,8 +445,8 @@ export default function Launcher({
             type="button"
             onClick={() => setImportOpen(true)}
             className={cn(
-              'flex h-8 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary)',
-              'bg-transparent px-3 text-xs font-medium hover:bg-(--ui-bg-secondary)'
+              'flex h-10 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary) sm:h-8',
+              'bg-transparent px-3 text-sm font-medium hover:bg-(--ui-bg-secondary) sm:text-xs'
             )}
           >
             <Codicon name="cloud-download" />
@@ -456,8 +456,8 @@ export default function Launcher({
             type="button"
             onClick={onNew}
             className={cn(
-              'flex h-8 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary)',
-              'bg-(--ui-bg-secondary) px-3 text-xs font-medium hover:bg-(--ui-bg-quaternary)'
+              'flex h-10 items-center gap-1.5 rounded-[4px] border border-(--ui-stroke-secondary) sm:h-8',
+              'bg-(--ui-bg-secondary) px-3 text-sm font-medium hover:bg-(--ui-bg-quaternary) sm:text-xs'
             )}
           >
             <Codicon name="add" />
@@ -562,11 +562,11 @@ export default function Launcher({
             }}
             placeholder="Search connections…"
             className={cn(
-              'h-9 w-full rounded-[5px] border border-(--ui-stroke-secondary) bg-background pl-8 pr-3',
-              'text-xs outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60'
+              'h-11 w-full rounded-[5px] border border-(--ui-stroke-secondary) bg-background pl-8 pr-3 sm:h-9',
+              'text-base outline-none placeholder:text-(--ui-text-tertiary) focus:border-primary/60 sm:text-xs'
             )}
           />
-          <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[10px] text-(--ui-text-meta)">
+          <span className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 text-[10px] text-(--ui-text-meta) sm:block">
             ⏎ open
           </span>
         </div>
