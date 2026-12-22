@@ -2196,6 +2196,29 @@ async fn static_file(uri: axum::http::Uri) -> Response {
 
 // --------------------------------------------------------------------------- main
 
+/// Start the sidecar's HTTP server in this process.
+///
+/// The desktop binary calls this from `main()`. The Android app calls it directly: Android forbids executing a binary
+/// from the app's own storage, so the backend has to live in the same process as the UI.
+pub async fn serve(port: u16) -> Result<(), String> {
+    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let store = Store::open().map_err(|error| error.to_string())?;
+    let app = App {
+        store,
+        tunnels: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        gate: server_mode::ServerMode::new(),
+    };
+    let router = router(app);
+    let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
+    let address = std::net::SocketAddr::from((ip, port));
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .map_err(|error| format!("cannot bind {address}: {error}"))?;
+    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[tokio::main]
 async fn main() {
     // the Tauri shell passes PORT; DBDESK_PORT is for running the engine on its own
@@ -2246,23 +2269,10 @@ async fn main() {
             }
         }
     });
-    let router = router(app);
-    let ip = host.parse::<std::net::IpAddr>().unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
-    let address = std::net::SocketAddr::from((ip, port));
-    let listener = match tokio::net::TcpListener::bind(address).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("dbdesk-sidecar: cannot bind {address}: {error}");
-            std::process::exit(1);
-        }
-    };
-    if let Err(error) = axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await
-    {
+    drop(app);
+    if let Err(error) = serve(port).await {
         eprintln!("dbdesk-sidecar: {error}");
+        std::process::exit(1);
     }
 }
 

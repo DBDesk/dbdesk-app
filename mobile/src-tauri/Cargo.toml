@@ -12,6 +12,9 @@ tauri-build = { version = "2.7.6", features = [] }
 tauri = { version = "2.12.7", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# DuckDB and Oracle are default features on desktop; the phone build goes without them
+dbdesk-sidecar = { path = "../../src-sidecar", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [lib]
 name = "dbdesk_mobile_lib"
