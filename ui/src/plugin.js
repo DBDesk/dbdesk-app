@@ -6607,7 +6607,10 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
             : null,
           jsxs('div', {
             key: 'actions',
-            className: 'mt-auto flex items-center gap-2 border-t border-(--ui-stroke-secondary) pt-3',
+            // A phone scrolls this form for a long time; the buttons follow the last field and are gone. Sticky keeps
+            // Test/Save/Delete at the bottom edge while the fields scroll under them.
+            className:
+              'mt-auto flex items-center gap-2 border-t border-(--ui-stroke-secondary) pt-3 max-sm:sticky max-sm:bottom-0 max-sm:z-10 max-sm:-mx-4 max-sm:bg-background max-sm:px-4 max-sm:pb-2',
             children: [
               jsx(Button, {
                 variant: 'secondary',
