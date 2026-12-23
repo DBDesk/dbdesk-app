@@ -15,7 +15,16 @@
 export async function sendNativeNotification(title, body, { fallback = false } = {}) {
   if (window.__TAURI_INTERNALS__ && !fallback) {
     try {
-      const { sendNotification } = await import('@tauri-apps/plugin-notification')
+      const { sendNotification, isPermissionGranted, requestPermission } = await import(
+        '@tauri-apps/plugin-notification'
+      )
+      // Android 13 asks: without the grant the call is accepted and nothing ever appears. Other platforms answer
+      // isPermissionGranted true or manage it themselves, so only Android is asked here.
+      if (/Android/i.test(navigator.userAgent || '')) {
+        let granted = await isPermissionGranted()
+        if (!granted) granted = (await requestPermission()) === 'granted'
+        if (!granted) return ''
+      }
       sendNotification({ title, body })
       return 'native'
     } catch {

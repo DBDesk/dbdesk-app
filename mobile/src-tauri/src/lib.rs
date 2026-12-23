@@ -15,7 +15,8 @@ const PORT: u16 = 8975;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init()).setup(|app| {
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init()).setup(|app| {
         let data = app.path().app_data_dir().map_err(|error| format!("app data dir: {error}"))?;
         std::fs::create_dir_all(&data).map_err(|error| format!("create data dir: {error}"))?;
         // The sidecar reads DBDESK_HOME; on a phone that is the only place it may write.
