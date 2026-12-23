@@ -893,6 +893,19 @@ export function dbdConfirm(message, confirmLabel = 'Continue') {
 }
 
 function downloadFile(filename, text, mime = 'text/csv;charset=utf-8') {
+  // The Android WebView has no download manager — <a download> on a blob URL does nothing there, so an export just
+  // went nowhere. The sidecar holds the file for ten minutes and Chrome, which does download, is pointed at it.
+  if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__ && dbdOnAndroid()) {
+    void (async () => {
+      try {
+        const made = await call('/export/handoff', { method: 'POST', body: { filename, mime, text } })
+        if (made && made.path) await openAuthUrl(`${window.location.origin}${made.path}`)
+      } catch {
+        /* no error surface here: the row is already in the table */
+      }
+    })()
+    return
+  }
   const blob = new Blob([text], { type: mime })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -7770,11 +7783,13 @@ async function pickFilePath(title) {
  * Android is the browser intent. A plain browser tab is left to the backend, as before.
  */
 async function openAuthUrl(url) {
+  const text = String(url)
+  // https anywhere; plain http only on loopback, which is this device and nothing else
+  if (!/^https:\/\//i.test(text) && !/^http:\/\/127\.0\.0\.1(:\d+)?(\/|$)/i.test(text)) return false
   if (typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return false
-  if (!/^https:\/\//i.test(String(url))) return false
   try {
     const { openUrl } = await import('@tauri-apps/plugin-opener')
-    await openUrl(url)
+    await openUrl(text)
     return true
   } catch {
     return false
