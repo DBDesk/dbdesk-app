@@ -40,6 +40,7 @@ mod tunnel;
 
 use std::time::Instant;
 
+use base64::Engine as _;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -852,6 +853,84 @@ struct TableQuery {
 async fn connection_ddl(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
     let connection = connectable(&app, &id).await?;
     Ok(Json(panels::ddl(&connection, &query.schema, &query.table).await?))
+}
+
+/// A file handed to the system browser, alive for five minutes.
+///
+/// The Android WebView has no download manager: `<a download>` on a blob URL does nothing there, so "Export CSV"
+/// answered with silence. On a phone the page posts the text here and points Chrome — which does download — at the
+/// loopback URL. One token per file, loopback only, ten minutes.
+struct Handoff {
+    filename: String,
+    mime: String,
+    text: String,
+    at: Instant,
+}
+
+fn handoffs() -> &'static std::sync::Mutex<std::collections::HashMap<String, Handoff>> {
+    static FILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Handoff>>> =
+        std::sync::OnceLock::new();
+    FILES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+async fn export_handoff_post(Json(body): Json<Value>) -> Api<Value> {
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    if text.is_empty() {
+        return Err(bad_request("nothing to export"));
+    }
+    if text.len() > 64 * 1024 * 1024 {
+        return Err(bad_request("the export is too large to hand over"));
+    }
+    let filename = body
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or("export.csv")
+        .to_string();
+    let mime = body
+        .get("mime")
+        .and_then(Value::as_str)
+        .unwrap_or("text/csv;charset=utf-8")
+        .to_string();
+    let mut raw = [0u8; 18];
+    let _ = getrandom::fill(&mut raw);
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+    if let Ok(mut files) = handoffs().lock() {
+        files.retain(|_, file| file.at.elapsed().as_secs() < 600);
+        files.insert(
+            token.clone(),
+            Handoff { filename, mime, text, at: Instant::now() },
+        );
+    }
+    Ok(Json(json!({ "path": format!("/api/export/handoff/{token}") })))
+}
+
+async fn export_handoff_get(Path(token): Path<String>) -> Response {
+    let file = handoffs().lock().ok().and_then(|files| {
+        files.get(&token).and_then(|file| {
+            (file.at.elapsed().as_secs() < 600).then(|| Handoff {
+                filename: file.filename.clone(),
+                mime: file.mime.clone(),
+                text: file.text.clone(),
+                at: file.at,
+            })
+        })
+    });
+    let Some(file) = file else {
+        return (StatusCode::NOT_FOUND, "no such export (or it has expired)").into_response();
+    };
+    let safe: String = file
+        .filename
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    (
+        [
+            (header::CONTENT_TYPE, file.mime),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{safe}\"")),
+        ],
+        file.text,
+    )
+        .into_response()
 }
 
 async fn connection_indexes(State(app): State<App>, Path(id): Path<String>, Query(query): Query<TableQuery>) -> Api<Value> {
@@ -2042,6 +2121,8 @@ fn auth_routes(gate: std::sync::Arc<server_mode::ServerMode>) -> Router {
 fn api_routes(app: App) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/export/handoff", post(export_handoff_post))
+        .route("/api/export/handoff/{token}", get(export_handoff_get))
         // The container's HEALTHCHECK cannot hold a session, so this one path stays public in server mode.
         .route("/health", get(health))
         .route("/api/prefs", get(get_prefs).post(set_prefs))
@@ -2300,6 +2381,38 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_handoff_is_one_file_with_an_attachment_header() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        runtime.block_on(async {
+            let made = export_handoff_post(Json(json!({
+                "filename": "my orders.csv",
+                "mime": "text/csv;charset=utf-8",
+                "text": "id\n1\n"
+            })))
+            .await
+            .expect("posted");
+            let path = made.0["path"].as_str().unwrap_or_default().to_string();
+            assert!(path.starts_with("/api/export/handoff/"), "{path}");
+            let token = path.rsplit('/').next().unwrap_or_default().to_string();
+            let response = export_handoff_get(Path(token)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let disposition = response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            // a space in a filename must not break the header or smuggle a second one
+            assert!(disposition.starts_with("attachment; filename=\""), "{disposition}");
+            assert!(!disposition.contains('\n'), "{disposition}");
+            assert_eq!(
+                export_handoff_get(Path("not-a-token".to_string())).await.status(),
+                StatusCode::NOT_FOUND
+            );
+        });
+    }
 
     #[test]
     fn only_reading_statements_get_through() {
