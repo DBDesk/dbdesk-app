@@ -832,6 +832,66 @@ function parseCsv(text) {
   return rows
 }
 
+/**
+ * Ask before something that cannot be undone.
+ *
+ * `window.confirm` is a native dialog the Android WebView does not implement: it answers false without drawing
+ * anything, so "Delete connection" could never be confirmed on a phone. The question is drawn in the page instead —
+ * every shell answers it, and the keyboard works too (Enter = go on, Escape = cancel).
+ */
+export function dbdConfirm(message, confirmLabel = 'Continue') {
+  return new Promise((resolve) => {
+    const veil = document.createElement('div')
+    veil.setAttribute('role', 'alertdialog')
+    veil.setAttribute('aria-modal', 'true')
+    veil.className = 'fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4'
+    const panel = document.createElement('div')
+    panel.className =
+      'flex w-full max-w-[380px] flex-col gap-3 rounded-[6px] border border-(--ui-stroke-secondary) bg-background p-4 shadow-2xl'
+    const text = document.createElement('div')
+    text.className = 'text-[13px] leading-5 text-foreground'
+    text.textContent = message
+    const row = document.createElement('div')
+    row.className = 'flex items-center justify-end gap-2'
+    const cancel = document.createElement('button')
+    cancel.type = 'button'
+    cancel.textContent = 'Cancel'
+    cancel.className =
+      'flex h-10 items-center rounded-[4px] border border-(--ui-stroke-secondary) bg-transparent px-3 text-[13px] font-medium sm:h-8 sm:text-[12px]'
+    const ok = document.createElement('button')
+    ok.type = 'button'
+    ok.textContent = confirmLabel
+    ok.className =
+      'flex h-10 items-center rounded-[4px] bg-primary px-3 text-[13px] font-medium text-white sm:h-8 sm:text-[12px]'
+
+    const finish = (answer) => {
+      document.removeEventListener('keydown', onKey, true)
+      veil.remove()
+      resolve(answer)
+    }
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        finish(false)
+      } else if (event.key === 'Enter') {
+        event.preventDefault()
+        finish(true)
+      }
+    }
+    cancel.addEventListener('click', () => finish(false))
+    ok.addEventListener('click', () => finish(true))
+    veil.addEventListener('click', (event) => {
+      if (event.target === veil) finish(false)
+    })
+    row.append(cancel, ok)
+    panel.append(text, row)
+    veil.append(panel)
+    document.body.append(veil)
+    document.addEventListener('keydown', onKey, true)
+    ok.focus()
+  })
+}
+
 function downloadFile(filename, text, mime = 'text/csv;charset=utf-8') {
   const blob = new Blob([text], { type: mime })
   const url = URL.createObjectURL(blob)
@@ -3202,7 +3262,7 @@ function QueriesDrawer({ connectionId, currentSql, onPick, onClose, initialTab =
   }
 
   const clearHistory = async () => {
-    if (!window.confirm('Clear all query history?')) return
+    if (!(await dbdConfirm('Clear all query history?', 'Clear history'))) return
     try {
       await call('/queries/history', { method: 'DELETE' })
       await load()
@@ -5334,13 +5394,11 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
       if (revealTimer.current) clearTimeout(revealTimer.current)
       return
     }
-    if (
-      !window.confirm(
-        'Show the saved password? Anyone looking at your screen can see it. It will hide again after 15 seconds.'
-      )
-    ) {
-      return
-    }
+    const sure = await dbdConfirm(
+      'Show the saved password? Anyone looking at your screen can see it. It will hide again after 15 seconds.',
+      'Show password'
+    )
+    if (!sure) return
     setRevealBusy(true)
     setErr('')
     try {
@@ -5357,7 +5415,7 @@ function ConnectionDrawer({ draft, onDraft, onClose, onSaved, onDeleted, onImpor
 
   const remove = async () => {
     if (!draft.id) return
-    if (!window.confirm(`Delete connection “${draft.name}”?`)) return
+    if (!(await dbdConfirm(`Delete connection “${draft.name}”?`, 'Delete'))) return
     setBusy('delete')
     try {
       await call(`/connections/${draft.id}`, { method: 'DELETE' })

@@ -7,6 +7,7 @@ import { connectionTarget } from './connection-target.js'
 import { checkOnce, downloadOnce, relaunchApp, subscribeUpdate } from './updates.js'
 import { ExportDialog, ImportDialog } from './bundle-dialogs.jsx'
 import SetupDialog from './setup-dialog.jsx'
+import { dbdConfirm } from './plugin.js'
 
 const KINDS = {
   postgres: { label: 'PostgreSQL', icon: 'database', tone: 'text-sky-600 dark:text-sky-400' },
@@ -369,7 +370,7 @@ export default function Launcher({
 
   const deleteConnection = async (connection) => {
     setMenu(null)
-    if (!window.confirm(`Delete connection "${connection.name}"?`)) return
+    if (!(await dbdConfirm(`Delete connection "${connection.name}"?`, 'Delete'))) return
     try {
       await rest(`/connections/${connection.id}`, { method: 'DELETE' })
       setReloadKey((value) => value + 1)
