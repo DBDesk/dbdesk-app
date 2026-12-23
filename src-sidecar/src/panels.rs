@@ -96,6 +96,24 @@ pub async fn ddl(connection: &Connection, schema: &str, table: &str) -> Result<V
     Ok(json!({ "ddl": text }))
 }
 
+/// The index list for one PostgreSQL table.
+///
+/// Pulled out so a test can hold it: it used to say `x.indisunique && true`, which is JavaScript, not SQL — Postgres
+/// answered `operator does not exist: boolean && boolean` and the panel showed "PostgreSQL: db error" with no
+/// indexes. The schema filter went in at the same time: relname alone matches a table of the same name in another
+/// schema. Both names are string literals, so they are single-quoted; "order" in double quotes is a column name.
+fn postgres_index_sql(schema: &str, table: &str) -> String {
+    let schema = if schema.is_empty() { "public" } else { schema };
+    format!(
+        "SELECT i.relname, pg_get_indexdef(x.indexrelid), x.indisunique \
+         FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid \
+         JOIN pg_namespace n ON n.oid = t.relnamespace \
+         WHERE t.relname = {} AND n.nspname = {} ORDER BY i.relname",
+        engine::quote_single(table),
+        engine::quote_single(schema)
+    )
+}
+
 /// Indexes on one table, with their columns.
 pub async fn indexes(connection: &Connection, schema: &str, table: &str) -> Result<Value, ApiError> {
     if table.is_empty() {
@@ -103,12 +121,7 @@ pub async fn indexes(connection: &Connection, schema: &str, table: &str) -> Resu
     }
     let family = engine::family(&connection.kind);
     let sql = match family {
-        "postgres" => format!(
-            "SELECT i.relname, pg_get_indexdef(x.indexrelid), x.indisunique && true AS is_unique \
-             FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid \
-             WHERE t.relname = {} ORDER BY i.relname",
-            engine::quote_double(table)
-        ),
+        "postgres" => postgres_index_sql(schema, table),
         "mysql" => format!(
             "SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX), NOT NON_UNIQUE \
              FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} \
@@ -323,6 +336,15 @@ mod tests {
         connection.kind = "postgres".into();
         let answer = tauri_block_on(database_hints(&connection)).expect("answered");
         assert_eq!(answer, json!({ "hints": {} }));
+    }
+
+    #[test]
+    fn the_postgres_index_query_is_sql_and_names_the_schema() {
+        let sql = postgres_index_sql("public", "settlement_notifications");
+        assert!(!sql.contains("&&"), "JavaScript in SQL: {sql}");
+        assert!(sql.contains("'settlement_notifications'"), "{sql}");
+        assert!(sql.contains("n.nspname = 'public'"), "{sql}");
+        assert!(postgres_index_sql("", "orders").contains("n.nspname = 'public'"), "empty schema is public");
     }
 
     /// The tests need to await; the runtime is the same one axum runs on.
